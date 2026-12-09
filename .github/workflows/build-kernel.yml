@@ -11,8 +11,7 @@ name: build-kernel
 #   stage1 造 SDK（Xcode 的 iPhoneOS SDK 链接场 + usr/local 里的 availability.pl）、
 #          host/bin 工具（migcom / ld64 / xnu-clang …）、拉 AvailabilityVersions /
 #          libdispatch / libpthread / macOS13.3 SDK。
-#   stage2 编内核要链接的那两个静态库，它需要 stage1 的产物。
-#   只跑 stage2 会在 _symbol_aliasing.h 报 availability.pl 找不到。
+#   stage2 先把内核头文件 exporthdrs 到 SDK，再编两个要链接的静态库。
 #
 # runner：macos-14 已退役（2026-11-02），macos-latest = macOS 26 arm64（M1，3 核 / 7 GB，
 # 容量紧张），macos-15-intel = x86_64（4 核 / 15 GB，容量充裕，迭代首选）。
@@ -116,12 +115,17 @@ jobs:
           ls -l host/bin/migcom host/bin/xnu-clang 2>/dev/null || true
           test -f sdk/iPhoneOS16.5.xnu.sdk/usr/local/libexec/availability.pl && echo "availability.pl 就位"
 
-      - name: stage2（内核要链接的两个静态库）
+      - name: stage2（exporthdrs + 两个静态库）
         run: |
-          set -e
           export XNU_SRC="$PWD/xnu-src"
           cd xnu-src/xnu-deps
-          bash setup.sh --stage2
+          if ! bash setup.sh --stage2; then
+            echo "===== exporthdrs.log ====="
+            tail -200 exporthdrs.log 2>/dev/null || echo "(没有 exporthdrs.log)"
+            echo "===== 其他日志 ====="
+            ls -l *.log 2>/dev/null || true
+            exit 1
+          fi
 
       - name: 保存 xnu-deps 缓存
         if: always()
@@ -187,9 +191,21 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$FAIL" -ne 0 ]; then echo "::error::SoC 符号缺失"; exit 1; fi
 
-      - uses: actions/upload-artifact@v4
+      - name: 上传内核
+        uses: actions/upload-artifact@v4
         with:
           name: kernel-miro-${{ github.run_number }}
           path: xnu-src/BUILD/obj/DEVELOPMENT_ARM64_*/mach.development.*
           if-no-files-found: error
           retention-days: 14
+
+      - name: 上传构建日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ github.run_number }}
+          path: |
+            xnu-src/xnu-deps/*.log
+            xnu-src/BUILD/obj/*/*.log
+          if-no-files-found: ignore
+          retention-days: 7
