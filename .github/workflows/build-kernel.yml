@@ -7,10 +7,15 @@ name: build-kernel
 #   patches/xnu-12377.121.6-dodge.patch   49 KiB，可选，依赖 dada
 #   build/base.tar.gz                     45 KiB，dada 的构建脚手架
 #
-# runner：
-#   macos-14 已退役（2026-11-02），用它会直接 cancelled。
-#   macos-latest = macOS 26 arm64（M1，3 核 / 7 GB），公开仓免费，但容量紧张。
-#   macos-15-intel = x86_64（4 核 / 15 GB），容量充裕，迭代首选。
+# 关键：xnu-deps/setup.sh 必须跑 stage1 + stage2。
+#   stage1 造 SDK（Xcode 的 iPhoneOS SDK 链接场 + usr/local 里的 availability.pl）、
+#          host/bin 工具（migcom / ld64 / xnu-clang …）、拉 AvailabilityVersions /
+#          libdispatch / libpthread / macOS13.3 SDK。
+#   stage2 编内核要链接的那两个静态库，它需要 stage1 的产物。
+#   只跑 stage2 会在 _symbol_aliasing.h 报 availability.pl 找不到。
+#
+# runner：macos-14 已退役（2026-11-02），macos-latest = macOS 26 arm64（M1，3 核 / 7 GB，
+# 容量紧张），macos-15-intel = x86_64（4 核 / 15 GB，容量充裕，迭代首选）。
 
 on:
   push:
@@ -51,11 +56,15 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version || true
           xcrun --sdk iphoneos --show-sdk-path || true
-          echo
-          echo "=== 构建要用的工具 ==="
-          for t in clang ld mig iig unifdef csh; do
+          echo "=== 工具 ==="
+          for t in clang ld mig iig unifdef csh tcsh; do
             printf '%-10s ' "$t"
             xcrun -f "$t" 2>/dev/null || command -v "$t" || echo MISSING
+          done
+          echo "=== stage1 需要的 ==="
+          for t in git curl tar xz make clang flex bison m4 perl python3; do
+            printf '%-10s ' "$t"
+            command -v "$t" >/dev/null && echo ok || echo MISSING
           done
 
       - name: 取内核源码并打补丁
@@ -65,19 +74,11 @@ jobs:
             https://github.com/apple-oss-distributions/xnu.git xnu-src
           cd xnu-src
           git apply --whitespace=nowarn ../patches/xnu-12377.121.6-dada.patch
-          echo "dada 已应用"
-
           EXTRA="${{ github.event.inputs.extra_patch }}"
           if [ -z "$EXTRA" ]; then EXTRA=none; fi
           if [ "$EXTRA" != "none" ]; then
             P="../patches/xnu-12377.121.6-${EXTRA}.patch"
-            if [ -f "$P" ]; then
-              git apply --whitespace=nowarn "$P"
-              echo "${EXTRA} 已应用"
-            else
-              echo "::error::补丁不存在：$P"
-              exit 1
-            fi
+            if [ -f "$P" ]; then git apply --whitespace=nowarn "$P"; else echo "::error::缺补丁 $P"; exit 1; fi
           fi
           echo "改动文件：$(git status --porcelain | wc -l)"
 
@@ -88,64 +89,73 @@ jobs:
           chmod +x xnu-src/xnu-build.sh xnu-src/xnu-deps/setup.sh
           echo "xnu-deps 文件数：$(find xnu-src/xnu-deps -type f | wc -l)"
 
-      # xnu-env.sh 把 SDK 写死为 $XNUDEPS/sdk/iPhoneOS16.5.xnu.sdk，
-      # 而这东西在 Linux 上是 setup.sh --stage1 用 theos 造出来的。
-      # Darwin 上不造，直接把 Xcode 的 iPhoneOS SDK 接过去。
-      - name: 接上 Xcode 的 iPhoneOS SDK
-        run: |
-          set -e
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          PLAT=$(xcode-select -p)/Platforms/iPhoneOS.platform
-          echo "SDK=$SDK"
-          echo "PLAT=$PLAT"
-          mkdir -p xnu-src/xnu-deps/sdk/Platforms
-          ln -sfn "$SDK"  xnu-src/xnu-deps/sdk/iPhoneOS16.5.xnu.sdk
-          ln -sfn "$PLAT" xnu-src/xnu-deps/sdk/Platforms/iPhoneOS.platform
-          ls -l xnu-src/xnu-deps/sdk/
-          echo "=== availability.pl 在哪 ==="
-          for c in "$SDK/usr/local/libexec/availability.pl" "$PLAT/Developer/SDKs/iPhoneOS.sdk/usr/local/libexec/availability.pl" "$PLAT/usr/local/libexec/availability.pl"; do
-            printf '%s : ' "$c"
-            [ -f "$c" ] && echo yes || echo no
-          done
-          find "$PLAT" -name availability.pl -maxdepth 6 2>/dev/null | head -5 || true
+      # stage1 要拉 AvailabilityVersions / libdispatch / libpthread / macOS13.3 SDK，
+      # 很耗时，整块缓存。Xcode 镜像换了 symlink 会断，setup.sh 自己会重建。
+      - name: 恢复 xnu-deps 缓存
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            xnu-src/xnu-deps/build
+            xnu-src/xnu-deps/sdk
+            xnu-src/xnu-deps/host
+            xnu-src/xnu-deps/hostinc-darwin
+            xnu-src/xnu-deps/MacOSX13.3.sdk
+            xnu-src/xnu-deps/AvailabilityVersions
+            xnu-src/xnu-deps/libdispatch
+            xnu-src/xnu-deps/libpthread
+          key: xnudeps-${{ runner.arch }}-${{ hashFiles('patches/*.patch', 'build/base.tar.gz') }}
 
-      # setup.sh 自己会 source xnu-env.sh，默认 XNU_SRC 会多套一层。必须显式指定。
-      - name: 编内核要链接的两个库
+      - name: stage1（SDK + host 工具 + Apple 开放源码）
         run: |
           set -e
           export XNU_SRC="$PWD/xnu-src"
           echo "XNU_SRC=$XNU_SRC"
           cd xnu-src/xnu-deps
-          bash setup.sh --stage2 || {
-            echo "::warning::stage2 没跑完，内核可能仍能链接"
-          }
+          bash setup.sh --stage1
+          echo "=== 产物检查 ==="
+          ls -l host/bin/migcom host/bin/xnu-clang 2>/dev/null || true
+          test -f sdk/iPhoneOS16.5.xnu.sdk/usr/local/libexec/availability.pl && echo "availability.pl 就位"
 
-      - name: 缓存 xnu-deps
-        uses: actions/cache@v4
+      - name: stage2（内核要链接的两个静态库）
+        run: |
+          set -e
+          export XNU_SRC="$PWD/xnu-src"
+          cd xnu-src/xnu-deps
+          bash setup.sh --stage2
+
+      - name: 保存 xnu-deps 缓存
+        if: always()
+        uses: actions/cache/save@v4
         with:
-          path: xnu-src/xnu-deps/build
+          path: |
+            xnu-src/xnu-deps/build
+            xnu-src/xnu-deps/sdk
+            xnu-src/xnu-deps/host
+            xnu-src/xnu-deps/hostinc-darwin
+            xnu-src/xnu-deps/MacOSX13.3.sdk
+            xnu-src/xnu-deps/AvailabilityVersions
+            xnu-src/xnu-deps/libdispatch
+            xnu-src/xnu-deps/libpthread
           key: xnudeps-${{ runner.arch }}-${{ hashFiles('patches/*.patch', 'build/base.tar.gz') }}
-          restore-keys: |
-            xnudeps-${{ runner.arch }}-
 
       - name: 编内核
         run: |
-          set -e
+          set -euo pipefail
           cd xnu-src
           export XNU_SRC="$PWD"
           export XNU_ARCH=arm64e
           export MACHINE="${{ github.event.inputs.machine || 'BCM2837' }}"
           export RC_DARWIN_KERNEL_VERSION=12377.121.6
           START=$(date +%s)
-          bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -120
+          bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -150
           echo "构建耗时 $(( $(date +%s) - START )) 秒"
 
       - name: 产物校验
-        id: check
         run: |
-          set -e
+          set -euo pipefail
           M="${{ github.event.inputs.machine || 'BCM2837' }}"
-          K="xnu-src/BUILD/obj/DEVELOPMENT_ARM64_${M}/mach.development.${M,,}"
+          L=$(echo "$M" | tr 'A-Z' 'a-z')
+          K="xnu-src/BUILD/obj/DEVELOPMENT_ARM64_${M}/mach.development.${L}"
           if [ ! -s "$K" ]; then
             echo "::error::内核没编出来：$K"
             find xnu-src/BUILD -maxdepth 4 -name 'mach.*' 2>/dev/null | head -20
@@ -157,7 +167,7 @@ jobs:
           FAIL=0
           for s in _hakios_soc_device _hakios_soc_facts _hakios_soc_is_sm8750; do
             printf '%-28s ' "$s"
-            if nm -n "$K" 2>/dev/null | grep -q " $s\$"; then echo present; else echo ABSENT; FAIL=1; fi
+            if nm -n "$K" 2>/dev/null | grep -q " $s$"; then echo present; else echo ABSENT; FAIL=1; fi
           done
           echo "=== 机型名 ==="
           for n in dodge dada sm8750 miro; do
