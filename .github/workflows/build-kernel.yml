@@ -1,0 +1,164 @@
+name: build-kernel
+
+# miro（Redmi K80 Pro / SM8750）XNU 基线构建
+#
+# 目的：验证 xnu-12377.121.6 + dada 补丁能否在 arm64 宿主编出 arm64e 内核。
+# 结构照抄 hackios-dodge/ci/build-kernel.yml，只改身份、检查项和缓存。
+#
+# 为什么必须在 macOS 而不能在 Linux：
+#   Linux clang 认识 __builtin_ptrauth_* 这些名字，但没有实现，
+#   arm64e（HAS_APPLE_PAC）路径在 Linux 上根本编译不过。
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      extra_patch:
+        description: '在 dada 补丁之上再叠加哪个补丁'
+        type: choice
+        options: [none, dodge, miro]
+        default: none
+      machine:
+        description: 'MACHINE_CONFIGS（沿用 BCM2837 占位，社区通用做法）'
+        type: string
+        default: BCM2837
+
+concurrency:
+  group: build-kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernel:
+    # arm64 宿主是硬要求：产物是 arm64e，需要 arm64 宿主工具链。
+    runs-on: macos-14
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 工具链盘点
+        run: |
+          echo "=== 宿主是什么 ==="
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version || true
+          echo
+          echo "=== 构建要用到的工具 ==="
+          for t in clang ld mig iig unifdef csh; do
+            printf '%-10s ' "$t"
+            xcrun -f "$t" 2>/dev/null || command -v "$t" || echo MISSING
+          done
+          echo
+          if [ "$(uname -m)" != "arm64" ]; then
+            echo "::error::宿主不是 arm64，arm64e 内核编不出来"
+            exit 1
+          fi
+
+      - name: 取内核源码并打补丁
+        run: |
+          set -e
+          git clone --depth 1 --branch xnu-12377.121.6 \
+            https://github.com/apple-oss-distributions/xnu.git xnu-src
+          cd xnu-src
+          git apply --whitespace=nowarn ../patches/xnu-12377.121.6-dada.patch
+          echo "dada 补丁已应用"
+
+          EXTRA="${{ github.event.inputs.extra_patch }}"
+          if [ -z "$EXTRA" ]; then EXTRA=none; fi
+          if [ "$EXTRA" != "none" ]; then
+            P="../patches/xnu-12377.121.6-${EXTRA}.patch"
+            if [ -f "$P" ]; then
+              git apply --whitespace=nowarn "$P"
+              echo "${EXTRA} 补丁已应用"
+            else
+              echo "::error::补丁不存在：$P"
+              exit 1
+            fi
+          fi
+          echo "改动文件数：$(git status --short | wc -l)"
+
+      # 依赖库（xnu-deps/build）编一次要十几分钟，缓存能省掉大部分时间。
+      # 缓存键带补丁哈希：补丁变了自动作废，不会拿到脏对象。
+      - name: 缓存 xnu-deps
+        uses: actions/cache@v4
+        with:
+          path: xnu-src/xnu-deps/build
+          key: xnudeps-${{ runner.os }}-${{ hashFiles('patches/*.patch') }}
+          restore-keys: |
+            xnudeps-${{ runner.os }}-
+
+      - name: 编内核要链接的两个库
+        run: |
+          set -e
+          cd xnu-src/xnu-deps
+          # Darwin 上这一步直接从 Xcode 取 mig/unifdef/csh 和 SDK，
+          # 不自己下载编译（xnu-env.sh 会置 XNU_HOST_DARWIN）
+          bash setup.sh --stage2 || {
+            echo "::warning::stage2 没跑完，内核可能仍能链接"
+          }
+
+      - name: 编内核
+        run: |
+          set -e
+          cd xnu-src
+          export XNU_SRC="$PWD"
+          export XNU_ARCH=arm64e
+          export MACHINE="${{ github.event.inputs.machine || 'BCM2837' }}"
+          export RC_DARWIN_KERNEL_VERSION=12377.121.6
+          # -k 是必需的：剩下的抱怨都在链接之后，不影响产物
+          bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -80
+
+      - name: 产物校验
+        id: check
+        run: |
+          set -e
+          M="${{ github.event.inputs.machine || 'BCM2837' }}"
+          K="xnu-src/BUILD/obj/DEVELOPMENT_ARM64_${M}/mach.development.${M,,}"
+          if [ ! -s "$K" ]; then
+            echo "::error::内核没编出来：$K"
+            exit 1
+          fi
+          ls -l "$K"
+          file "$K"
+          echo "=== SoC 层必须在里面 ==="
+          FAIL=0
+          for s in _hakios_soc_device _hakios_soc_facts _hakios_soc_is_sm8750; do
+            printf '%-28s ' "$s"
+            if nm -n "$K" 2>/dev/null | grep -q " $s\$"; then
+              echo present
+            else
+              echo ABSENT
+              FAIL=1
+            fi
+          done
+          echo "=== 机型名 ==="
+          for n in dodge dada sm8750 miro; do
+            printf '%-10s ' "$n"
+            strings "$K" | grep -qx "$n" && echo present || echo absent
+          done
+          if [ "$FAIL" -ne 0 ]; then
+            echo "::error::SoC 符号缺失，产物不可用"
+            exit 1
+          fi
+          {
+            echo "### 构建成功"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            echo "| 内核大小 | $(stat -f%z "$K") 字节 |"
+            echo "| SHA-256 | $(shasum -a 256 "$K" | cut -d' ' -f1) |"
+            echo "| 补丁 | dada + ${{ github.event.inputs.extra_patch || 'none' }} |"
+            echo "| 运行号 | ${{ github.run_number }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-miro
+          path: xnu-src/BUILD/obj/DEVELOPMENT_ARM64_*/mach.development.*
+          if-no-files-found: error
+          retention-days: 14
