@@ -12,6 +12,7 @@ name: build-kernel
 #          host/bin 工具（migcom / ld64 / xnu-clang …）、拉 AvailabilityVersions /
 #          libdispatch / libpthread / macOS13.3 SDK。
 #   stage2 先把内核头文件 exporthdrs 到 SDK，再编两个要链接的静态库。
+#   makedefs/MakeInc.kernel 靠 RC_DARWIN_KERNEL_VERSION 定版本号，不设就死。
 #
 # runner：macos-14 已退役（2026-11-02），macos-latest = macOS 26 arm64（M1，3 核 / 7 GB，
 # 容量紧张），macos-15-intel = x86_64（4 核 / 15 GB，容量充裕，迭代首选）。
@@ -40,6 +41,9 @@ jobs:
   kernel:
     runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 300
+    env:
+      RC_DARWIN_KERNEL_VERSION: '12377.121.6'
+      XNU_ARCH: arm64e
 
     steps:
       - uses: actions/checkout@v4
@@ -122,7 +126,6 @@ jobs:
           if ! bash setup.sh --stage2; then
             echo "===== exporthdrs.log ====="
             tail -200 exporthdrs.log 2>/dev/null || echo "(没有 exporthdrs.log)"
-            echo "===== 其他日志 ====="
             ls -l *.log 2>/dev/null || true
             exit 1
           fi
@@ -147,9 +150,7 @@ jobs:
           set -euo pipefail
           cd xnu-src
           export XNU_SRC="$PWD"
-          export XNU_ARCH=arm64e
           export MACHINE="${{ github.event.inputs.machine || 'BCM2837' }}"
-          export RC_DARWIN_KERNEL_VERSION=12377.121.6
           START=$(date +%s)
           bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -150
           echo "构建耗时 $(( $(date +%s) - START )) 秒"
