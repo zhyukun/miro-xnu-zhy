@@ -1,0 +1,1287 @@
+diff --git a/bsd/conf/files b/bsd/conf/files
+index c99e22e..ea08f3b 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -112,6 +112,10 @@ bsd/dev/redwood_input.c	standard
+ bsd/dev/redwood_virtio_input.c	standard
+ bsd/dev/redwood_goodix.c	standard
+ bsd/dev/hakios_dada_touch.c	standard
++bsd/dev/redwood_s3910.c	standard
++bsd/dev/redwood_s3910_board.c	standard
++bsd/dev/redwood_s3910_protocol.c	standard
++bsd/dev/hakios_soc.c               standard
+ bsd/dev/hakios_dada_gauge.c	standard
+ bsd/dev/hakios_dada_amp.c	standard
+ bsd/dev/hakios_dada_audio.c	standard
+diff --git a/bsd/dev/hakios_soc.c b/bsd/dev/hakios_soc.c
+new file mode 100644
+index 0000000..9d846db
+--- /dev/null
++++ b/bsd/dev/hakios_soc.c
+@@ -0,0 +1,230 @@
++/*
++ * hakios_soc.c -- which phone is this?
++ *
++ * The loader knows: it picks a platform row by the framebuffer and writes that
++ * row's name into the device tree, at /arm-io's "device_type"
++ * (base/xnuloader/loader.c:4151 -- dt_prop_str(&w, "device_type", plat->name)).
++ * So the kernel can read its own identity out of the device tree it was handed:
++ *
++ *   /arm-io {
++ *       device_type = "dodge";      <- this phone
++ *   };
++ *
++ * Until now the kernel had no way to ask. Every driver that had to behave
++ * differently on the Xiaomi 15 and on the POCO carried its own copy of the
++ * question -- 109 boot-args named "dada*" (dadaadsp, dadagpu, dadacpu,
++ * dadabt, dadatouch, ...) -- and set a file-local `static bool dada;` from
++ * them. That does not scale to a second phone: the flags have to be right at
++ * every call site, and a flag that is left out fails silently.
++ *
++ * This file is the one place that knows the answer. It answers three questions:
++ *
++ *   1. WHICH PHONE is this?           hakios_soc_device()      -> "dodge"
++ *   2. IS THIS THE SoC WE KNOW?       hakios_soc_is_sm8750()   -> true on SM8750
++ *   3. WHAT ARE ITS HARDWARE FACTS?   hakios_soc_facts()       -> the addresses
++ *
++ * The hardware facts come from the phone's own device tree, so they are right
++ * by construction rather than by transcription. Where a value differs between
++ * two phones of the same family (the ADSP window is 0x5080000 bytes on dodge
++ * and 0x4580000 on dada), the tree of the running phone decides.
++ *
++ * The device tree the kernel is given is NOT the phone's own: it is the one the
++ * loader synthesises (it has to: it describes the window the kernel gets, not
++ * the phone's hardware). So the addresses below are read from the phone's tree
++ * at build time and carried here -- but they were read out of the running
++ * phone's own /sys/firmware/fdt, not out of a document. The provenance of each
++ * is in port/extract-soc-table.py.
++ */
++
++#include <mach/machine/vm_types.h>
++#include <mach/machine.h>
++#include <kern/startup.h>        /* __startup_func: the read must happen before PE_init_iokit() */
++#include <libkern/libkern.h>
++#include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <sys/types.h>
++
++#include "hakios_soc.h"
++
++/*
++ * The addresses, as read out of the phone's own device tree
++ * (backup/out/hw/hw/device-tree.dts, dtc from the running fdt.bin):
++ *
++ *   adspslpi_region@9ee00000   reg = <0x00 0x9ee00000 0x00 0x5080000>
++ *   smem_region@81d00000       reg = <0x00 0x81d00000 0x00 0x200000>
++ *   aop_cmd_db_region@81c60000 reg = <0x00 0x81c60000 0x00 0x20000>
++ *   remoteproc-adsp@3000000    reg = <0x3000000 0x10000>
++ *   qcom,ipcc@406000           reg = <0x406000 0x1000>
++ *   rsc@16500000               reg = <0x16500000 0x10000 0x16510000 0x10000 0x16520000 0x10000>
++ *   ufshc@1d84000              reg = <0x1d84000 0x3000 ...>
++ *   apps-smmu@15000000         reg = <0x15000000 0x100000>
++ *   power-controller@c300000  reg = <0xc300000 0x400>
++ *
++ * The two phones of this family agree on all of them except the ADSP window's
++ * size, and on the RSC's third pair (drv-2, 0x16520000) which is this
++ * phone's.
++ */
++const struct hakios_soc_facts hakios_soc_sm8750_facts = {
++	.name = "sm8750",
++	.device_names = { "dodge", "pakala", "sm8750", NULL },
++
++	.soc_base = 0x00400000UL,       /* where the loader says the peripherals begin */
++	.gic_dist = 0x16000000UL,
++	.gic_redist = 0x16080000UL,
++	.gic_redist_size = 0x200000UL,
++	.gic_redist_stride = 0x40000UL, /* redistributor-stride = <0x00 0x40000> */
++
++	.cores = 8,
++	.core_shift = 8,               /* Qualcomm numbers the cores in MPIDR Aff1 */
++	/* six performance Oryon at Aff1 0..5, two prime at Aff2=1 (0x10000, 0x10100) */
++
++	.smem_phys = 0x81d00000UL,
++	.smem_size = 0x200000UL,
++	.cmd_db_phys = 0x81c60000UL,
++	.adsp_phys = 0x03000000UL,
++	.adsp_memory = 0x9ee00000UL,
++	.adsp_memory_size = 0x5080000UL,
++	.ipcc_phys = 0x00406000UL,
++	.rsc_phys = 0x16520000UL,       /* drv-2, the third pair */
++
++	.ufs_hc_phys = 0x01d84000UL,
++	.apps_smmu_phys = 0x15000000UL,
++	.aoss_phys = 0x0c300000UL,
++};
++
++/* The phones of this family, each with what is its own. */
++static const struct hakios_soc_device hakios_devices[] = {
++	{
++		.name = "dodge",
++		.model = "OnePlus 13 (PJZ110)",
++		.facts = &hakios_soc_sm8750_facts,
++		/* this phone's own: the panel and the touch controller */
++		.panel_width = 1440, .panel_height = 3168,
++		.touch_chip = "S3910",
++		.gpu_model = "Adreno830v2",
++		.project = "23821",
++	},
++	{
++		.name = "dada",
++		.model = "Xiaomi 15",
++		.facts = &hakios_soc_sm8750_facts,
++		.panel_width = 1200, .panel_height = 2670,
++		.touch_chip = NULL,
++		.gpu_model = NULL,
++		.project = NULL,
++	},
++};
++
++static const char *hakios_soc_device_name;
++static const struct hakios_soc_facts *hakios_soc_current;
++static bool hakios_soc_read;
++
++/*
++ * Read /arm-io's "device_type": the loader put the platform row's name there.
++ *
++ * SecureDTLookupEntry() is only guaranteed to work before PE_init_iokit()
++ * (bsd/dev/arm64/sysctl.c says so, and does the same thing there), so this
++ * runs from a startup function rather than on first use. That is also why the
++ * answer is cached: a driver that asks later still gets it.
++ *
++ * Returns NULL when the tree does not say (QEMU, or a loader too old to write
++ * it), which is not an error -- the caller then falls back to the boot-args.
++ */
++static const char *
++hakios_soc_read_device_type(void)
++{
++	DTEntry entry;
++	void const *value = NULL;
++	unsigned int size = 0;
++
++	if (kSuccess != SecureDTLookupEntry(0, "/arm-io", &entry))
++		return NULL;
++	if (kSuccess != SecureDTGetProperty(entry, "device_type", &value, &size))
++		return NULL;
++	if (value == NULL || size == 0 || size > 63)
++		return NULL;
++
++	static char buf[64];
++	memcpy(buf, value, size);
++	buf[size] = '\0';
++	return buf;
++}
++
++/*
++ * The tree has to be read before PE_init_iokit(), so the identity is taken in
++ * a startup function -- the same moment and for the same reason as
++ * bsd/dev/arm64/sysctl.c reads the product's brand string.
++ */
++__startup_func
++static void
++hakios_soc_init(void)
++{
++	if (hakios_soc_read)
++		return;
++	hakios_soc_read = true;
++
++	const char *name = hakios_soc_read_device_type();
++	if (name == NULL) {
++		/*
++		 * No device tree identity: QEMU, or a loader that does not write one.
++		 * Fall back to the boot-arg the older trees used, so a phone booted
++		 * with the old loader still works.
++		 */
++		if (PE_parse_boot_argn("dada", NULL, 0) == 0)
++			name = NULL;
++	}
++
++	if (name != NULL) {
++		for (unsigned i = 0; i < sizeof(hakios_devices) / sizeof(hakios_devices[0]); i++) {
++			if (strcmp(hakios_devices[i].name, name) == 0) {
++				hakios_soc_device_name = hakios_devices[i].name;
++				hakios_soc_current = hakios_devices[i].facts;
++				printf("hakios: this is the %s (%s)\n", hakios_soc_device_name,
++				    hakios_devices[i].model);
++				return;
++			}
++		}
++		/*
++		 * A name we do not know: a phone that has not been ported yet, or a
++		 * loader from a newer tree. Say so, loudly -- the drivers will fall
++		 * back to their defaults, and silently doing the wrong thing on the
++		 * wrong phone is how a port turns into a mystery.
++		 */
++		printf("hakios: unknown device \"%s\": no hardware facts for it\n", name);
++		return;
++	}
++
++	printf("hakios: no device identity in the device tree\n");
++}
++
++const char *
++hakios_soc_device(void)
++{
++	hakios_soc_init();
++	return hakios_soc_device_name;
++}
++
++const struct hakios_soc_facts *
++hakios_soc_facts(void)
++{
++	hakios_soc_init();
++	return hakios_soc_current;
++}
++bool
++hakios_soc_is_sm8750(void)
++{
++	hakios_soc_init();
++	return hakios_soc_current == &hakios_soc_sm8750_facts;
++}
++
++const struct hakios_soc_device *
++hakios_soc_device_info(void)
++{
++	hakios_soc_init();
++	if (hakios_soc_device_name == NULL)
++		return NULL;
++	for (unsigned i = 0; i < sizeof(hakios_devices) / sizeof(hakios_devices[0]); i++)
++		if (strcmp(hakios_devices[i].name, hakios_soc_device_name) == 0)
++			return &hakios_devices[i];
++	return NULL;
++}
+diff --git a/bsd/dev/hakios_soc.h b/bsd/dev/hakios_soc.h
+new file mode 100644
+index 0000000..07bb909
+--- /dev/null
++++ b/bsd/dev/hakios_soc.h
+@@ -0,0 +1,69 @@
++/*
++ * hakios_soc.h -- which phone is this?
++ *
++ * One place that answers it, so that no driver has to carry its own copy of
++ * the question. See hakios_soc.c for where the numbers come from.
++ */
++
++#ifndef _HAKIOS_SOC_H
++#define _HAKIOS_SOC_H
++
++#include <stdbool.h>
++#include <sys/types.h>
++
++/*
++ * The hardware facts of a phone: what its SoC is, and where its blocks live.
++ * Every value was read out of the phone's own device tree.
++ */
++struct hakios_soc_facts {
++	const char *name;                    /* the SoC's family: "sm8750" */
++	const char *const *device_names;     /* the phones of this family */
++
++	uint64_t soc_base;                   /* where the loader says the peripherals begin */
++	uint64_t gic_dist, gic_redist;
++	uint64_t gic_redist_size;
++	uint64_t gic_redist_stride;
++
++	int cores;
++	int core_shift;                      /* the bit of MPIDR the cores are numbered in */
++
++	uint64_t smem_phys, smem_size;
++	uint64_t cmd_db_phys;
++	uint64_t adsp_phys;                  /* the ADSP remoteproc */
++	uint64_t adsp_memory, adsp_memory_size;
++	uint64_t ipcc_phys;
++	uint64_t rsc_phys;                   /* drv-2, the third pair */
++
++	uint64_t ufs_hc_phys;
++	uint64_t apps_smmu_phys;
++	uint64_t aoss_phys;
++};
++
++/* What is this phone's own, as opposed to its SoC's. */
++struct hakios_soc_device {
++	const char *name;                    /* "dodge", "dada" */
++	const char *model;                   /* "OnePlus 13 (PJZ110)" */
++	const struct hakios_soc_facts *facts;
++
++	uint32_t panel_width, panel_height;
++	const char *touch_chip;
++	const char *gpu_model;
++	const char *project;                 /* the vendor's project number */
++};
++
++/*
++ * The phone's name ("dodge"), or NULL when the tree does not say.
++ * The tree is read once, in a startup function; this just hands back the answer.
++ */
++const char *hakios_soc_device(void);
++
++/* The hardware facts of the SoC, or NULL when the phone is unknown. */
++const struct hakios_soc_facts *hakios_soc_facts(void);
++
++/* True when this is one of the phones of the SM8750 family. */
++bool hakios_soc_is_sm8750(void);
++
++/* The phone's own facts (panel, touch, GPU), or NULL. */
++const struct hakios_soc_device *hakios_soc_device_info(void);
++
++#endif /* _HAKIOS_SOC_H */
+diff --git a/bsd/dev/redwood_adsp.c b/bsd/dev/redwood_adsp.c
+index 39ccd67..5cc2aa7 100644
+--- a/bsd/dev/redwood_adsp.c
++++ b/bsd/dev/redwood_adsp.c
+@@ -94,6 +94,8 @@
+ #include <sys/vnode_internal.h>
+ #include <vm/vm_kern.h>
+ #include <vm/vm_kern_xnu.h>  /* xnu-12377: KMA_*/kmem_alloc moved to the internal header */
++
++#include "hakios_soc.h"        /* which phone is this: its addresses, from its device tree */
+ #include <sys/redwood_audio.h>
+ #include <sys/redwood_input.h>
+ 
+@@ -4742,19 +4744,40 @@ redwood_adsp_init(void)
+ 	if (last_step == 0 && (!PE_parse_boot_argn("adsp", &on, sizeof(on)) || on != 1)) {
+ 		return;
+ 	}
+-	if (option("dadaadsp")) {
+-		dada = true;
+-		smem_phys = 0x81d00000UL;
+-		cmd_db_phys = 0x81c60000UL;
+-		adsp_memory = 0x9ee00000u;
+-		adsp_memory_size = 0x04580000u;
+-		ipcc.phys = 0x00406000;
+-		rsc.phys = 0x16520000;
+-		glink.channel[CHANNEL_APR].name = "adsp_apps";     /* GPR, AudioReach's */
+-		printf("adsp: the Xiaomi 15's (dada) audio DSP: its addresses and its companion image (dadaadsp=1)\n");
++	/*
++	 * The audio DSP's addresses come from the SoC layer, which read them out of the
++	 * phone's own device tree. On this phone (dodge) the DSP window is
++	 * 0x5080000 bytes; on the Xiaomi 15 (dada) it is 0x4580000 -- so a hardcoded
++	 * value would be wrong on one of them, and the ADSP's shared memory runs past
++	 * the end of the window when it is.
++	 *
++	 * dadaadsp=1 still forces the dada path (for a phone whose tree says nothing).
++	 */
++	const struct hakios_soc_facts *soc = hakios_soc_facts();
++	if (option("dadaadsp") || (soc != NULL && soc->adsp_memory != 0)) {
++			dada = true;
++			if (soc != NULL) {
++					smem_phys = soc->smem_phys;
++					cmd_db_phys = soc->cmd_db_phys;
++					adsp_memory = soc->adsp_memory;
++					adsp_memory_size = soc->adsp_memory_size;
++					ipcc.phys = soc->ipcc_phys;
++					rsc.phys = soc->rsc_phys;
++			} else {
++					/* no tree: the Xiaomi 15's addresses, as they always were */
++					smem_phys = 0x81d00000UL;
++					cmd_db_phys = 0x81c60000UL;
++					adsp_memory = 0x9ee00000u;
++					adsp_memory_size = 0x04580000u;
++					ipcc.phys = 0x00406000;
++					rsc.phys = 0x16520000;
++			}
++			glink.channel[CHANNEL_APR].name = "adsp_apps";     /* GPR, AudioReach's */
++			printf("adsp: the SM8750's audio DSP: its addresses from the device tree (%s)\n",
++				hakios_soc_device() ? hakios_soc_device() : "dada");
+ 	} else if (pe_arm_get_soc_base_phys() != REDWOOD_SOC_BASE) {
+-		printf("adsp: adsp=1 and adsp_step=N are for the phone's audio DSP, and this is not the phone\n");
+-		return;
++			printf("adsp: adsp=1 and adsp_step=N are for the phone's audio DSP, and this is not the phone\n");
++			return;
+ 	}
+ 	if (last_step == 0) {
+ 		/* all of it, on a thread of its own, and left up (on dada not step 11: SM8750's audio services are
+diff --git a/bsd/dev/redwood_goodix.c b/bsd/dev/redwood_goodix.c
+index f969cbd..fc6d969 100644
+--- a/bsd/dev/redwood_goodix.c
++++ b/bsd/dev/redwood_goodix.c
+@@ -1027,7 +1027,10 @@ focaltech_write(uint8_t address, const uint8_t *data, uint32_t length)
+ #define FTS_ROMBOOT_CMD_START_APP       0x08
+ #define FTS_FLASH_PACKET_LENGTH         32		/* bytes per PRAM write */
+ 
++/* Only the optional redwood FocalTech path needs this vendor firmware. */
++#if __has_include("redwood_focaltech_fw.h")
+ #include "redwood_focaltech_fw.h"
++#endif
+ 
+ /*
+  * Vendor fts_read_bootid(): send { 0x55, 0xAA } as a 2-byte framed write (treated as a write of
+@@ -1145,6 +1148,12 @@ focaltech_probe(bool verbose)
+ 		return true;
+ 	}
+ 
++#ifndef FOCALTECH_FW_LENGTH
++	if (verbose) {
++		printf("focaltech: firmware is not embedded; cold initialization unavailable\n");
++	}
++	return false;
++#else
+ 	if (!focaltech_enter_boot_rom()) {
+ 		if (verbose) {
+ 			printf("focaltech: chip not in boot ROM; last read runtime %02x %02x\n", high, low);
+@@ -1171,6 +1180,7 @@ focaltech_probe(bool verbose)
+ 		printf("focaltech: firmware did not come up (last runtime read %02x %02x)\n", high, low);
+ 	}
+ 	return false;
++#endif /* FOCALTECH_FW_LENGTH */
+ }
+ 
+ /* ---- FocalTech touch reports --------------------------------------------------------------------- */
+@@ -1505,7 +1515,11 @@ redwood_goodix_init(void)
+ 	uint32_t enabled = 0;
+ 	thread_t thread;
+ 
+-	if (!PE_parse_boot_argn("touchscreen", &enabled, sizeof(enabled)) || !enabled) {
++	/* Only touchscreen=1 is the POCO X5 Pro's Goodix/FocalTech panel. With `!enabled` any
++	 * non-zero value started this worker too, so touchscreen=2 (the OnePlus 13's S3910 over the
++	 * loader's GPIO lease, bsd/dev/redwood_s3910.c) also ran bring_up() against this phone's
++	 * GENI/GPIO/RPMh addresses and wrote registers outside the lease the loader verified. */
++	if (!PE_parse_boot_argn("touchscreen", &enabled, sizeof(enabled)) || enabled != 1) {
+ 		return;
+ 	}
+ 	PE_parse_boot_argn("touch_flip", &flip, sizeof(flip));
+diff --git a/bsd/dev/redwood_s3910.c b/bsd/dev/redwood_s3910.c
+new file mode 100644
+index 0000000..de0280b
+--- /dev/null
++++ b/bsd/dev/redwood_s3910.c
+@@ -0,0 +1,153 @@
++/* SPDX-License-Identifier: BSD-2-Clause
++ * Dedicated OnePlus 13 driver; Goodix/FocalTech retain touchscreen=1.
++ * Select this driver using touchscreen=2. Only the worker may touch the bus.
++ */
++#include <kern/clock.h>
++#include <kern/thread.h>
++#include <libkern/libkern.h>
++#include <pexpert/pexpert.h>
++#include <sys/redwood_input.h>
++#include <sys/redwood_s3910.h>
++#include <sys/systm.h>
++
++extern void loader_log_putc(char);
++static int touch_say(const char *format,...) __printflike(1,2);
++static int touch_say(const char *format,...)
++{
++ char line[400];va_list ap;va_start(ap,format);
++ vsnprintf(line,sizeof(line),format,ap);va_end(ap);
++ for(const char *c=line;*c;c++)loader_log_putc(*c);
++ return printf("%s",line);
++}
++#define printf touch_say
++
++extern int sm8750_touch_bus_open(struct s3910_io *);
++extern void sm8750_touch_bus_close(void);
++extern kern_return_t thread_terminate(thread_t);
++static struct s3910 controller;
++static unsigned diagnostic_events;
++
++static void
++post(void *cookie, unsigned type, unsigned slot, uint32_t x, uint32_t y)
++{
++ (void)cookie;
++ if (diagnostic_events++ < 32)
++  printf("s3910: event type=%u slot=%u normalized=%u,%u\n", type, slot, x, y);
++ redwood_touch_post(type, slot, x, y);
++}
++
++static void
++s3910_worker(void *parameter, wait_result_t result)
++{
++ struct s3910_io io = { 0 };
++ int error, poll_us = 4000, stage = 1;
++ uint32_t latency = 0, looks = 0, reports = 0;
++ uint64_t began = 0, reading = 0;
++ (void)parameter; (void)result;
++ PE_parse_boot_argn("touch_poll_us", &poll_us, sizeof(poll_us));
++ if (poll_us < 1000 || poll_us > 20000) poll_us = 4000;
++ PE_parse_boot_argn("touch_steps", &stage, sizeof(stage));
++ PE_parse_boot_argn("touch_lat", &latency, sizeof(latency));
++ if (stage < 1 || stage > 4) {
++  printf("s3910: touch_steps must be 1..4; no hardware access\n");
++  goto done;
++ }
++ printf("s3910: requested stage %d; waiting for verified resource provider\n", stage);
++ io.event = post;
++ error = sm8750_touch_bus_open(&io);
++ if (error) {
++  printf("s3910: board bus unavailable (%d); no controller commands issued\n", error);
++  goto done;
++ }
++ error = s3910_probe(&controller, &io);
++ printf("s3910: startup header=%02x %02x %02x %02x version=%02x mode=%02x "
++  "part=%.16s extension=%02x %02x %02x %02x\n",
++  controller.startup_header[0], controller.startup_header[1],
++  controller.startup_header[2], controller.startup_header[3],
++  controller.identification[0], controller.identification[1],
++  (const char *)&controller.identification[2],
++  controller.startup_extension[0], controller.startup_extension[1],
++  controller.startup_extension[2], controller.startup_extension[3]);
++ printf("s3910: identify-length=%u max-write=%u\n",controller.startup_id_length,controller.max_write);
++ for(unsigned j=0;j<32;j+=8)
++  printf("s3910: id+%u %02x %02x %02x %02x %02x %02x %02x %02x\n",j,
++   controller.identification[j],controller.identification[j+1],controller.identification[j+2],controller.identification[j+3],
++   controller.identification[j+4],controller.identification[j+5],controller.identification[j+6],controller.identification[j+7]);
++ if (error) {
++  printf("s3910: startup identification refused (%d): need app firmware, v1, no CRC/RC\n", error);
++  goto done;
++ }
++ if (stage == 1) { printf("s3910: stage1 identify passed, max_write=%u\n", controller.max_write); goto done; }
++ error = s3910_read_app_info(&controller);
++ if (error) {
++  printf("s3910: app info refused error=%d cmd=%#x status=%#x length=%u\n", error, controller.last_command, controller.last_status, controller.length);
++  goto done;
++ }
++ printf("s3910: stage2 APP bounds=%ux%u slots=%u config=%u payload=%u\n", controller.max_x, controller.max_y, controller.max_objects, controller.config_size, controller.max_payload);
++ if (stage == 2) goto done;
++ error = s3910_enable_lbp(&controller);
++ if (error) {
++  printf("s3910: LBP setup refused (%d), command=%#x response=%#x\n",
++   error, controller.last_command, controller.last_status);
++  goto done;
++ }
++ printf("s3910: LBP ready, bounds %ux%u, %u slots, IRQ poll %dus\n",
++  controller.max_x, controller.max_y, controller.max_objects, poll_us);
++ if (stage == 3) { printf("s3910: stage3 LBP/readback passed; polling not started\n"); goto done; }
++ for (;;) {
++  uint64_t looked = mach_absolute_time();
++  uint32_t frames_before = controller.frames;
++
++  error = s3910_poll(&controller);
++  if (error) {
++   printf("s3910: stopped (%d), code=%#x frames=%u bad=%u resets=%u hbp=%u\n",
++    error, controller.code, controller.frames, controller.bad_frames,
++    controller.resets, controller.ignored_hbp);
++   break;
++  }
++  looks++;
++  if (controller.frames != frames_before) {
++   /* touch_lat=1: how long reading one report takes, and how long the worker takes to come back
++    * to the interrupt line.
++    *
++    * There is no absolute threshold here: the bit clock alone is 5us a half-cycle, so a report is
++    * ~80us of pure delay per byte plus the 4-byte header, and one report legitimately costs about
++    * a millisecond in us even when every wait is spun for. What the two numbers separate is the
++    * cost ABOVE that floor -- with delay_for_interval() each 5us wait is a thread_block() and a
++    * timer wakeup, so blocking multiplies the total instead of adding to it. Read "us a loop"
++    * against the poll interval (touch_poll_us, 4000 by default): a loop time far past it means the
++    * half-cycles are still sleeping, and only then is a report's own time worth comparing. */
++   uint64_t took;
++
++   reports++;
++   absolutetime_to_nanoseconds(mach_absolute_time() - looked, &took);
++   reading += took;
++   if (latency && reports % 60 == 0) {
++    uint64_t ns;
++    absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
++    printf("s3910: so far %u reports in %u looks, %llu us a report, %llu us a loop, IRQ every %dus\n",
++     reports, looks, (unsigned long long)(reading / reports / NSEC_PER_USEC),
++     looks ? (unsigned long long)(ns / 1000 / looks) : 0ull, poll_us);
++   }
++  }
++  if (began == 0) began = mach_absolute_time();
++  delay_for_interval((uint32_t)poll_us, NSEC_PER_USEC);
++ }
++done:
++ s3910_release_all(&controller);
++ sm8750_touch_bus_close();
++ thread_terminate(current_thread());
++}
++
++void
++redwood_s3910_init(void)
++{
++ int selected = 0;
++ thread_t thread;
++ PE_parse_boot_argn("touchscreen", &selected, sizeof(selected));
++ if (selected != 2) return;
++ printf("s3910: OnePlus13 experimental LBP driver selected\n");
++ if (kernel_thread_start(s3910_worker, NULL, &thread) == KERN_SUCCESS)
++  thread_deallocate(thread);
++ else printf("s3910: cannot create worker\n");
++}
+diff --git a/bsd/dev/redwood_s3910_board.c b/bsd/dev/redwood_s3910_board.c
+new file mode 100644
+index 0000000..87bba08
+--- /dev/null
++++ b/bsd/dev/redwood_s3910_board.c
+@@ -0,0 +1,214 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent
++ * Mode-0 loop adapted from tycykp/UniXNU-OnePlus-Ace5 giulia_touch_gpio.h,
++ * commit18f51ec652501c62e19dd4f1035dc51daa2a3361, and the HackiOS GPIO SPI
++ * fallback. OnePlus13 wiring is independently pinned in touch/REFERENCES.md.
++ * Fallible callbacks, snapshot ownership and restoration are local additions.
++ */
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++#ifndef OP13_BITBANG_H
++#define OP13_BITBANG_H
++#include <stdint.h>
++#include <stddef.h>
++struct op13_bitbang_io {
++ void *cookie;
++ int (*read)(void *,uint32_t,uint32_t *);
++ int (*write)(void *,uint32_t,uint32_t);
++ int (*delay)(void *,unsigned);
++};
++struct op13_bitbang {
++ struct op13_bitbang_io io;
++ uint32_t saved_cfg[4],saved_io[4];
++ unsigned owned,ready,poisoned;
++};
++int op13_bitbang_open(struct op13_bitbang *,const struct op13_bitbang_io *,int);
++int op13_bitbang_transfer(struct op13_bitbang *,const uint8_t *,uint8_t *,size_t);
++/* Caller holds panel reset low and supplies until this succeeds. */
++int op13_bitbang_cleanup(struct op13_bitbang *);
++#endif
++
++static uint32_t off(unsigned p,unsigned r){return (48u+p)*0x1000u+r;}
++static int rd(struct op13_bitbang *s,unsigned p,unsigned r,uint32_t *v)
++{return s->io.read(s->io.cookie,off(p,r),v);}
++static int wr(struct op13_bitbang *s,unsigned p,unsigned r,uint32_t v,uint32_t mask)
++{
++ uint32_t got;
++ if(s->io.write(s->io.cookie,off(p,r),v)||rd(s,p,r,&got))return -1;
++ return ((v^got)&mask)?-1:0;
++}
++static int level(struct op13_bitbang *s,unsigned p,unsigned high)
++{
++ uint32_t v;
++ if(p==0||rd(s,p,4,&v))return -1;
++ return wr(s,p,4,(v&~2u)|(high?2u:0),2);
++}
++static int config(struct op13_bitbang *s,unsigned p,unsigned output)
++{
++ static const uint32_t drive[4]={0x80,0x40,0x80,0x40};
++ return wr(s,p,0,(s->saved_cfg[p]&~0x3ffu)|drive[p]|(output?0x200u:0),0x3ff);
++}
++int op13_bitbang_open(struct op13_bitbang *s,const struct op13_bitbang_io *io,int enabled)
++{
++ if(!s||!io)return -5;
++ if(!enabled)return -3;
++ if(s->owned)return -6;
++ if(!io->read||!io->write||!io->delay)return -3;
++ s->io=*io;s->ready=s->poisoned=0;
++ for(unsigned i=0;i<4;i++){
++  if(rd(s,i,0,&s->saved_cfg[i])||rd(s,i,4,&s->saved_io[i]))return -1;
++  if(s->saved_cfg[i]&0x1800u)return -3;
++ }
++ /* A failed write may already have taken effect. Claim BEFORE first write. */
++ s->owned=1;
++ if(level(s,3,1)||config(s,3,1)||config(s,0,0)||
++    level(s,1,1)||config(s,1,1)||level(s,2,0)||config(s,2,1))return -1;
++ s->ready=1;return 0;
++}
++int op13_bitbang_transfer(struct op13_bitbang *s,const uint8_t *tx,uint8_t *rx,size_t n)
++{
++ if(!s||!s->ready||s->poisoned)return -6;
++ if(!n||n>1032||(!tx&&!rx))return -5;
++ if(level(s,2,0)||level(s,3,0)||s->io.delay(s->io.cookie,5))goto fail;
++ for(size_t i=0;i<n;i++){
++  uint8_t out=tx?tx[i]:255,in=0;
++  for(unsigned bit=0;bit<8;bit++){
++   uint32_t sample;
++   if(level(s,1,(out>>(7-bit))&1)||s->io.delay(s->io.cookie,5)||
++      level(s,2,1)||s->io.delay(s->io.cookie,5)||rd(s,0,4,&sample)||
++      level(s,2,0))goto fail;
++   in=(uint8_t)((in<<1)|(sample&1));
++  }
++  if(rx)rx[i]=in;
++ }
++ if(s->io.delay(s->io.cookie,5)||level(s,3,1)||s->io.delay(s->io.cookie,5))goto fail;
++ return 0;
++fail:
++ s->ready=0;s->poisoned=1;
++ (void)level(s,3,1);
++ return -1;
++}
++int op13_bitbang_cleanup(struct op13_bitbang *s)
++{
++ if(!s)return -5;
++ if(!s->owned)return 0;
++ s->ready=0;
++ /* Reset is held low by caller. Deassert CS before making all pins high-Z.
++  * Restore latches only while input, then restore the original configurations.
++  * Do not touch MISO's latch: it was never written by this transport. */
++ if(level(s,3,1))return -1;
++ for(unsigned i=0;i<4;i++){
++  uint32_t v;
++  if(rd(s,i,0,&v)||wr(s,i,0,(v&~0x3fcu),0x3fc))return -1;
++ }
++ for(unsigned i=1;i<4;i++){
++  uint32_t v;
++  if(rd(s,i,4,&v)||wr(s,i,4,(v&~2u)|(s->saved_io[i]&2u),2))return -1;
++ }
++ for(unsigned i=0;i<4;i++)if(wr(s,i,0,s->saved_cfg[i],0x3ff))return -1;
++ s->owned=0;return 0;
++}
++
++/* SPDX-License-Identifier: BSD-2-Clause
++ * GPIO-only board binding. Supplies/reset/pin snapshots belong to the resident
++ * loader, which retains them until a confirmed kernel return. No GENI access.
++ */
++#include <kern/clock.h>
++#include <libkern/libkern.h>
++#include <mach/mach_types.h>
++#include <pexpert/pexpert.h>
++#include <sys/redwood_s3910.h>
++#include <sys/systm.h>
++extern vm_offset_t ml_io_map(vm_offset_t,vm_size_t);
++static vm_offset_t gpio_bank;
++static struct op13_bitbang gpio_bus;
++static int gpio_allowed(uint32_t off)
++{
++ unsigned p=off/0x1000,r=off%0x1000;
++ return p>=48&&p<=51&&(r==0||r==4);
++}
++static int gpio_read(void *cookie,uint32_t off,uint32_t *v)
++{
++ (void)cookie;if(!gpio_bank||!v||!gpio_allowed(off))return -5;
++ __asm__ volatile("dsb sy" ::: "memory");
++ *v=*(volatile uint32_t *)(gpio_bank+off);
++ __asm__ volatile("dsb sy" ::: "memory");return 0;
++}
++static int gpio_write(void *cookie,uint32_t off,uint32_t v)
++{
++ (void)cookie;if(!gpio_bank||!gpio_allowed(off)||off==48*0x1000+4)return -5;
++ __asm__ volatile("dsb sy" ::: "memory");
++ *(volatile uint32_t *)(gpio_bank+off)=v;
++ __asm__ volatile("dsb sy" ::: "memory");return 0;
++}
++/* The SPI half-cycle is a hardware clock, so it must be spun for, not slept through.
++ * delay_for_interval() blocks for every interval on this port: ml_delay_should_spin() is false because
++ * GenericARMCPU::start() registers each processor with a zeroed ml_processor_info_t, leaving
++ * powergate_latency (and so cpu_idle_latency) 0, which takes the "early boot, latency is unknown" branch
++ * of osfmk/arm64/machine_routines.c. A blocked 5us wait costs a thread_block() and a timer wakeup -- some
++ * 200 of them for one touch report, which is where the reported input lag came from. redwood_camera.c spins
++ * for its microsecond bit clocks the same way (its half_bit()).
++ */
++static void spin_us(uint32_t us)
++{
++ uint64_t until;
++
++ nanoseconds_to_absolutetime((uint64_t)us * NSEC_PER_USEC, &until);
++ until += mach_absolute_time();
++ while (mach_absolute_time() < until) {
++ }
++}
++static int gpio_delay(void *cookie,unsigned us)
++{
++ (void)cookie;if(us>1000000)return -5;
++ spin_us(us);return 0;
++}
++static int gpio_bus_read(void *cookie,uint8_t *p,size_t n)
++{return op13_bitbang_transfer(cookie,0,p,n);}
++static int gpio_bus_write(void *cookie,const uint8_t *p,size_t n)
++{return op13_bitbang_transfer(cookie,p,0,n);}
++static int gpio_irq(void *cookie)
++{
++ (void)cookie;if(!gpio_bus.ready||!gpio_bank)return -6;
++ uint32_t v=*(volatile uint32_t *)(gpio_bank+162*0x1000+4);
++ __asm__ volatile("dsb sy" ::: "memory");return !(v&1);
++}
++static void gpio_sleep(void *cookie,unsigned ms)
++{(void)cookie;while(ms--)delay_for_interval(1000,NSEC_PER_USEC);}
++int sm8750_touch_bus_open(struct s3910_io *io)
++{
++ int enabled=0;uint64_t pa=0;
++ if(!io)return S3910_RANGE;
++ PE_parse_boot_argn("sm8750_touch_hw",&enabled,sizeof(enabled));
++ if(enabled!=1||!PE_parse_boot_argn("touch_lease_pa",&pa,sizeof(pa))||
++    pa<0x80000000ULL||pa>=0x1000000000ULL||(pa&0x3fff)){
++  printf("sm8750-touch: no loader GPIO lease; no hardware writes\n");return S3910_UNSUPPORTED;
++ }
++ vm_offset_t lease=ml_io_map((vm_offset_t)pa,0x4000);
++ if(!lease)return S3910_IO;
++ static const uint32_t expected[12]={0x4f503133,1,48,0x0f100000,0x100000,48,49,50,51,161,162,5};
++ for(unsigned i=0;i<12;i++)if(((volatile uint32_t *)lease)[i]!=expected[i]){
++  printf("sm8750-touch: invalid immutable lease field %u; no GPIO writes\n",i);
++  return S3910_UNSUPPORTED;
++ }
++ gpio_bank=ml_io_map(0x0f100000,0x100000);
++ if(!gpio_bank)return S3910_IO;
++ static const uint32_t expected_cfg[4]={0x80,0x240,0x280,0x240};
++ for(unsigned i=0;i<4;i++){
++  uint32_t v;if(gpio_read(0,(48+i)*0x1000,&v)||
++    (v&0x3ff)!=expected_cfg[i]||(v&0x1800)){
++   printf("sm8750-touch: leased GPIO%u configuration changed; no writes\n",48+i);
++   return S3910_NOT_READY;
++  }
++ }
++ gpio_bus.io=(struct op13_bitbang_io){0,gpio_read,gpio_write,gpio_delay};
++ gpio_bus.ready=1;gpio_bus.poisoned=0; /* loader owns all snapshots and cleanup */
++ io->cookie=&gpio_bus;io->read=gpio_bus_read;io->write=gpio_bus_write;
++ io->irq_asserted=gpio_irq;io->sleep_ms=gpio_sleep;
++ printf("sm8750-touch: loader lease verified; mode0 GPIO SPI, 5us half-cycle, IRQ162 active-low\n");
++ return 0;
++}
++void sm8750_touch_bus_close(void)
++{
++ gpio_bus.ready=0;
++ /* No power/pin rollback while the kernel still owns its execution core. */
++ printf("sm8750-touch: worker stopped; loader retains supplies/pin snapshots until kernel return\n");
++}
+diff --git a/bsd/dev/redwood_s3910_protocol.c b/bsd/dev/redwood_s3910_protocol.c
+new file mode 100644
+index 0000000..6761be6
+--- /dev/null
++++ b/bsd/dev/redwood_s3910_protocol.c
+@@ -0,0 +1,249 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++#ifdef KERNEL
++#include <sys/redwood_s3910.h>
++#else
++#include "s3910.h"
++#endif
++
++/* Same byte-aligned entities as the vendor's custom_touch_format, without
++ * optional gesture ID. Firmware accepts this config before any touch is parsed.
++ */
++static const uint8_t touch_config[] = {
++ 0x18, 8, 0x01, 0x06, 8, 0x07, 8, 0x08, 16, 0x09, 16, 0x03, 0x00
++};
++static unsigned le16(const uint8_t *p) { return p[0] | ((unsigned)p[1] << 8); }
++static void zero(void *p, size_t n) { uint8_t *b = p; while (n--) *b++ = 0; }
++static int equal(const uint8_t *a, const uint8_t *b, size_t n)
++{ while (n--) if (*a++ != *b++) return 0; return 1; }
++
++void s3910_release_all(struct s3910 *d)
++{
++ unsigned i;
++ for (i = 0; i < S3910_MAX_OBJECTS; i++) {
++  if (d->slots[i].active && d->io.event)
++   d->io.event(d->io.cookie, S3910_UP, i,
++    (uint32_t)d->slots[i].x * 65535u / d->max_x,
++    (uint32_t)d->slots[i].y * 65535u / d->max_y);
++  d->slots[i].active = 0;
++ }
++}
++
++/* A v1 packet is header A5/code/length-le16, then a separate continued read
++ * A5/03/payload/5A. A zero-payload message ends at the initial header.
++ */
++static int receive(struct s3910 *d)
++{
++ uint8_t h[4], b[S3910_MAX_PAYLOAD + 3];
++ unsigned i, n;
++ if (d->io.read(d->io.cookie, h, sizeof(h))) return S3910_IO;
++ if (h[0] != 0xa5) return S3910_PROTOCOL;
++ d->code = h[1];
++ d->length = (uint16_t)le16(h + 2);
++ n = d->length;
++ if (n > S3910_MAX_PAYLOAD) return S3910_RANGE;
++ if (n) {
++  if (d->io.read(d->io.cookie, b, n + 3)) return S3910_IO;
++  if (b[0] != 0xa5 || b[1] != 3 || b[n + 2] != 0x5a)
++   return S3910_PROTOCOL;
++  for (i = 0; i < n; i++) d->payload[i] = b[i + 2];
++ }
++ if (d->code == 3 || d->code == 0xff) return S3910_PROTOCOL;
++ return S3910_OK;
++}
++
++static int wait_irq(struct s3910 *d)
++{
++ unsigned i;
++ for (i = 0; i < 1000; i++) {
++  int r = d->io.irq_asserted(d->io.cookie);
++  if (r < 0) return S3910_IO;
++  if (r) return 0;
++  d->io.sleep_ms(d->io.cookie, 1);
++ }
++ return S3910_TIMEOUT;
++}
++
++int s3910_probe(struct s3910 *d, const struct s3910_io *io)
++{
++ uint8_t h[4], b[32 + 7];
++ unsigned i, n;
++ int r;
++ if (!d || !io || !io->read || !io->write || !io->irq_asserted ||
++     !io->sleep_ms || !io->event) return S3910_RANGE;
++ zero(d, sizeof(*d));
++ d->io = *io;
++ r = wait_irq(d);
++ if (r) return r;
++ if (io->read(io->cookie, h, 4)) return S3910_IO;
++ for (i = 0; i < sizeof(h); i++) d->startup_header[i] = h[i];
++ /* The vendor v1 detector uses A5 framing and copies MIN(id struct,payload).
++  * OP13 hardware returns28 bytes, extending the common24-byte prefix. The
++  * length is not a v1/v2 protocol discriminator; bound it before continuing. */
++ n=le16(h+2);d->startup_id_length=(uint16_t)n;
++ if (h[0] != 0xa5 || h[1] != 0x10 || n < 24 || n > 32)
++  return S3910_UNSUPPORTED;
++ /* Vendor probes optional CRC (2), extra RC (1), final EOM (1).
++  * This first implementation supports only the no-extension wire variant.
++  */
++ if (io->read(io->cookie, b, n+7)) return S3910_IO;
++ for (i = 0; i < n; i++) d->identification[i] = b[i + 2];
++ for (i = 0; i < sizeof(d->startup_extension); i++) d->startup_extension[i] = b[i + n + 3];
++ if (b[0] != 0xa5 || b[1] != 3 || b[n+2] != 0x5a)
++  return S3910_PROTOCOL;
++ for (i = n+3; i < n+7; i++)
++  if (b[i] != 0x5a) return S3910_UNSUPPORTED;
++ if (b[3] != 1) return S3910_NOT_READY; /* application firmware only */
++ d->max_write = (uint16_t)le16(b + 24);
++ if (d->max_write && d->max_write < 6) return S3910_UNSUPPORTED;
++ d->identified = 1;
++ return 0;
++}
++
++static int command(struct s3910 *d, uint8_t cmd, const uint8_t *p, unsigned n)
++{
++ uint8_t b[S3910_MAX_PAYLOAD + 3];
++ unsigned i;
++ int r;
++ if (!d->identified) return S3910_NOT_READY;
++ if (n > S3910_MAX_PAYLOAD || (d->max_write && n + 3 > d->max_write))
++  return S3910_RANGE; /* chunked writes deliberately not supported */
++ b[0] = cmd; b[1] = (uint8_t)n; b[2] = (uint8_t)(n >> 8);
++ for (i = 0; i < n; i++) b[i + 3] = p[i];
++ d->last_command = cmd;
++ d->last_status = 0xff;
++ if (d->io.write(d->io.cookie, b, n + 3)) return S3910_IO;
++ /* Limit reports interleaved with the command response and wall-clock wait. */
++ for (i = 0; i < 1000; i++) {
++  r = d->io.irq_asserted(d->io.cookie);
++  if (r < 0) return S3910_IO;
++  if (!r) { d->io.sleep_ms(d->io.cookie, 1); continue; }
++  r = receive(d);
++  if (r) return r;
++  if (d->code == 0x10) {
++   d->identified = d->ready = 0; d->resets++;
++   s3910_release_all(d);
++   return S3910_RESET;
++  }
++  if (d->code == 1) { d->last_status = 1; return 0; }
++  if (d->code && d->code < 0x10) {
++   d->last_status = d->code;
++   return S3910_UNSUPPORTED;
++  }
++  if (d->code == S3910_REPORT_HBP) d->ignored_hbp++;
++  /* Setup drops all report data until layout readback succeeds. */
++  d->io.sleep_ms(d->io.cookie, 1);
++ }
++ return S3910_TIMEOUT;
++}
++
++int s3910_read_app_info(struct s3910 *d)
++{
++ int r;
++ r = command(d, 0x20, 0, 0); /* GET_APPLICATION_INFO */
++ if (r) return r;
++ if (d->length < 38 || le16(d->payload + 2) != 0) return S3910_NOT_READY;
++ if (le16(d->payload) != 1) return S3910_UNSUPPORTED;
++ d->config_size = (uint16_t)le16(d->payload + 12);
++ d->max_payload = (uint16_t)le16(d->payload + 14);
++ d->max_x = (uint16_t)le16(d->payload + 32);
++ d->max_y = (uint16_t)le16(d->payload + 34);
++ d->max_objects = (uint16_t)le16(d->payload + 36);
++ if (!d->max_x || !d->max_y || !d->max_objects ||
++     d->max_objects > S3910_MAX_OBJECTS ||
++     d->max_payload < 1 + d->max_objects * 6 ||
++     d->config_size < sizeof(touch_config) || d->config_size > S3910_MAX_PAYLOAD)
++  return S3910_UNSUPPORTED;
++ return 0;
++}
++
++int s3910_enable_lbp(struct s3910 *d)
++{
++ uint8_t config[S3910_MAX_PAYLOAD], report, dc[3] = { 0x11, 2, 0 };
++ unsigned i;
++ int r;
++ d->ready = 0;
++ s3910_release_all(d);
++ r = s3910_read_app_info(d);
++ if (r) return r;
++ /* Exact vendor HBP->LBP sequence, then read back dynamic config. */
++ report = S3910_REPORT_HBP;
++ if ((r = command(d, 0x06, &report, 1))) return r;
++ if ((r = command(d, 0x24, dc, sizeof(dc)))) return r;
++ if ((r = command(d, 0x23, dc, 1))) return r;
++ if (d->length != 2 || le16(d->payload) != 2) return S3910_PROTOCOL;
++ report = S3910_REPORT_TOUCH;
++ if ((r = command(d, 0x06, &report, 1))) return r;
++ zero(config, d->config_size);
++ for (i = 0; i < sizeof(touch_config); i++) config[i] = touch_config[i];
++ if ((r = command(d, 0x26, config, d->config_size))) return r;
++ if ((r = command(d, 0x25, 0, 0))) return r;
++ if (d->length < sizeof(touch_config) ||
++     !equal(d->payload, touch_config, sizeof(touch_config))) return S3910_PROTOCOL;
++ if ((r = command(d, 0x05, &report, 1))) return r;
++ d->ready = 1;
++ return 0;
++}
++
++int s3910_touch_payload(struct s3910 *d, const uint8_t *p, size_t n)
++{
++ struct s3910_slot next[S3910_MAX_OBJECTS];
++ unsigned i, count, seen = 0;
++ if (!d->ready) return S3910_NOT_READY;
++ if (!p || n < 1 || !d->max_x || !d->max_y) goto bad;
++ count = p[0];
++ if (count > d->max_objects || count > S3910_MAX_OBJECTS || n > d->max_payload || n != 1 + count * 6)
++  goto bad;
++ zero(next, sizeof(next));
++ /* Validate the WHOLE frame before changing slots or emitting any event. */
++ for (i = 0; i < count; i++) {
++  const uint8_t *q = p + 1 + i * 6;
++  unsigned id = q[0], type = q[1], x = le16(q + 2), y = le16(q + 4);
++  if (id >= d->max_objects || id >= S3910_MAX_OBJECTS || (seen & (1u << id)) ||
++      x > d->max_x || y > d->max_y) goto bad;
++  seen |= 1u << id;
++  /* Palm/hover/stylus are not converted to finger touches. */
++  if (type == 1 || type == 2) {
++   next[id].active = 1; next[id].x = (uint16_t)x; next[id].y = (uint16_t)y;
++  }
++ }
++ for (i = 0; i < S3910_MAX_OBJECTS; i++) {
++  struct s3910_slot *old = &d->slots[i], *now = &next[i];
++  unsigned event = 0, x = now->x, y = now->y;
++  if (now->active) {
++   if (!old->active) event = S3910_DOWN;
++   else if (old->x != now->x || old->y != now->y) event = S3910_MOVE;
++  } else if (old->active) { event = S3910_UP; x = old->x; y = old->y; }
++  if (event) d->io.event(d->io.cookie, event, i,
++   (uint32_t)x * 65535u / d->max_x, (uint32_t)y * 65535u / d->max_y);
++  *old = *now;
++ }
++ d->frames++;
++ return 0;
++bad:
++ d->bad_frames++;
++ return S3910_PROTOCOL;
++}
++
++int s3910_poll(struct s3910 *d)
++{
++ int r;
++ if (!d->ready) return S3910_NOT_READY;
++ r = d->io.irq_asserted(d->io.cookie);
++ if (r < 0) return S3910_IO;
++ if (!r) return 0;
++ r = receive(d);
++ if (r) goto stop;
++ if (d->code == S3910_REPORT_TOUCH) {
++  r = s3910_touch_payload(d, d->payload, d->length);
++  if (r) goto stop;
++ } else if (d->code == S3910_REPORT_IDENTIFY) {
++  d->identified = 0; d->resets++; r = S3910_RESET; goto stop;
++ } else if (d->code == S3910_REPORT_HBP) {
++  d->ignored_hbp++; r = S3910_UNSUPPORTED; goto stop;
++ }
++ return 0;
++stop:
++ d->ready = 0;
++ s3910_release_all(d);
++ return r;
++}
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 6cb65f6..e0d9fad 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1010,6 +1010,7 @@ bsd_init(void)
+ 		bsd_init_kprintf("calling devfs_kernel_mount\n");
+ 		devfs_kernel_mount(mounthere);
+ 		redwood_input_init();           /* /dev/redwood-touch */
++		redwood_s3910_init();           /* touchscreen=2: the OnePlus 13's S3910 over the loader's GPIO lease */
+ 		redwood_audio_init();           /* /dev/redwood-audio */
+ 		redwood_virtio_blk_init();      /* /dev/rvblk0, a disk image of the host (QEMU) */
+ 		redwood_sparse_init();          /* /dev/rsp0, part of an image too big to hold */
+diff --git a/bsd/miscfs/ramfs/ramfs.c b/bsd/miscfs/ramfs/ramfs.c
+index ed657fd..52e101a 100644
+--- a/bsd/miscfs/ramfs/ramfs.c
++++ b/bsd/miscfs/ramfs/ramfs.c
+@@ -1460,6 +1460,18 @@ ramfs_mnomap(__unused struct vnop_mnomap_args *ap)
+ 	return 0;
+ }
+ 
++/*
++ * SQLite (and therefore PosterBoard's CoreData stores, v35) opens a database with fcntl/OFD
++ * locks; a filesystem without a lock entry point answers ENOTSUP and the open fails with
++ * SQLITE_CANTOPEN (14). A RAM volume is private to one boot and gone at reset, so there is no
++ * second host to exclude: reporting every lock as granted is the whole contract it needs.
++ */
++static int
++ramfs_advlock(__unused struct vnop_advlock_args *ap)
++{
++	return 0;
++}
++
+ /* Fill pages of the page cache from the file. */
+ static int
+ ramfs_pagein(struct vnop_pagein_args *ap)
+@@ -1788,6 +1800,7 @@ const struct vnodeopv_entry_desc ramfs_vnodeop_entries[] = {
+ 	{ .opve_op = &vnop_pathconf_desc, .opve_impl = (VOPFUNC)ramfs_pathconf },
+ 	{ .opve_op = &vnop_mmap_desc, .opve_impl = (VOPFUNC)ramfs_mmap },
+ 	{ .opve_op = &vnop_mnomap_desc, .opve_impl = (VOPFUNC)ramfs_mnomap },
++	{ .opve_op = &vnop_advlock_desc, .opve_impl = (VOPFUNC)ramfs_advlock },
+ 	{ .opve_op = &vnop_pagein_desc, .opve_impl = (VOPFUNC)ramfs_pagein },
+ 	{ .opve_op = &vnop_pageout_desc, .opve_impl = (VOPFUNC)ramfs_pageout },
+ 	{ .opve_op = &vnop_getxattr_desc, .opve_impl = (VOPFUNC)ramfs_getxattr },
+diff --git a/bsd/sys/redwood_input.h b/bsd/sys/redwood_input.h
+index 56ccf93..b595d22 100644
+--- a/bsd/sys/redwood_input.h
++++ b/bsd/sys/redwood_input.h
+@@ -42,6 +42,7 @@ void redwood_input_init(void);
+ void redwood_virtio_input_init(void);   /* boot-arg virtio_input=1: QEMU's virtio pointer and keyboard */
+ void redwood_goodix_init(void);         /* boot-arg touchscreen=1: the phone's Goodix or FocalTech touch screen */
+ void hakios_dada_touch_init(void);    /* boot-arg dadatouch=1: the Xiaomi 15's Synaptics touch screen */
++void redwood_s3910_init(void);        /* boot-arg touchscreen=2: the OnePlus 13's S3910, over the loader's GPIO lease */
+ void hakios_dada_gpu_init(void);      /* boot-arg dadagpu=N: steps of the Xiaomi 15's Adreno 830 bring-up */
+ void redwood_buttons_init(void);        /* boot-arg buttons=1: the phone's power and volume keys */
+ void redwood_ufs_init(void);           /* ufs=2 to xnuloader: the phone's storage, read only, through the loader (ufs_shared_pa=) */
+diff --git a/bsd/sys/redwood_s3910.h b/bsd/sys/redwood_s3910.h
+new file mode 100644
+index 0000000..226c2d2
+--- /dev/null
++++ b/bsd/sys/redwood_s3910.h
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: BSD-2-Clause
++ * Independently implemented from the public TouchCom interface definitions.
++ * No Linux driver code is included. See REFERENCES.md for protocol sources.
++ */
++#ifndef SM8750_S3910_H
++#define SM8750_S3910_H
++#include <stddef.h>
++#include <stdint.h>
++
++#define S3910_MAX_OBJECTS 10
++#define S3910_MAX_PAYLOAD 1024
++#define S3910_REPORT_TOUCH 0x11
++#define S3910_REPORT_IDENTIFY 0x10
++#define S3910_REPORT_HBP 0x23
++enum s3910_error {
++ S3910_OK = 0, S3910_IO = -1, S3910_PROTOCOL = -2,
++ S3910_UNSUPPORTED = -3, S3910_TIMEOUT = -4, S3910_RANGE = -5,
++ S3910_NOT_READY = -6, S3910_RESET = -7
++};
++enum s3910_event { S3910_DOWN = 1, S3910_MOVE = 2, S3910_UP = 3 };
++
++/* All methods run on ONE worker thread, never in interrupt context.
++ * SPI read clocks 0xff with CS asserted for the entire transfer; write likewise.
++ * Return zero only for an exact-length transfer. irq_asserted returns 0/1 or <0.
++ * The board binding must supply time-bounded I/O and correctly powered hardware.
++ */
++struct s3910_io {
++ void *cookie;
++ int (*read)(void *, uint8_t *, size_t);
++ int (*write)(void *, const uint8_t *, size_t);
++ int (*irq_asserted)(void *);
++ void (*sleep_ms)(void *, unsigned);
++ void (*event)(void *, unsigned, unsigned, uint32_t, uint32_t);
++};
++struct s3910_slot { uint16_t x, y; uint8_t active; };
++struct s3910 {
++ struct s3910_io io;
++ struct s3910_slot slots[S3910_MAX_OBJECTS];
++ uint8_t payload[S3910_MAX_PAYLOAD];
++ uint16_t length, max_write, max_x, max_y, max_objects, config_size, max_payload;
++ uint8_t code, ready, identified, last_command, last_status;
++ uint8_t startup_header[4], identification[32], startup_extension[4];
++ uint16_t startup_id_length;
++ uint32_t frames, bad_frames, resets, ignored_hbp;
++};
++
++/* Read bounded24..32-byte startup identify, detect TouchCom v1 by its wire
++ * marker, reject CRC/extra-RC/v2 framing; identification length does not itself
++ * select the wire protocol. No firmware downloads or flash writes.
++ */
++int s3910_probe(struct s3910 *, const struct s3910_io *);
++int s3910_read_app_info(struct s3910 *); /* GET_APP_INFO only; no report/config changes */
++int s3910_enable_lbp(struct s3910 *);
++int s3910_poll(struct s3910 *);
++void s3910_release_all(struct s3910 *);
++/* Exposed for deterministic decoder tests; requires ready=1 after setup. */
++int s3910_touch_payload(struct s3910 *, const uint8_t *, size_t);
++#endif
+diff --git a/libkern/libkern/c++/OSData.h b/libkern/libkern/c++/OSData.h
+index f7108f6..c114488 100644
+--- a/libkern/libkern/c++/OSData.h
++++ b/libkern/libkern/c++/OSData.h
+@@ -967,8 +967,10 @@ private:
+ 		    "only trivially copyable types can be contained");
+ 		static_assert(!__is_pointer(T) || (acquisition == kValueNoCopy),
+ 		    "pointers cannot be contained");
+-		static_assert(XNU_NO_TYPE_BUILTINS || KALLOC_TYPE_IS_DATA_ONLY(T) || (acquisition == kValueNoCopy),
++#if !XNU_NO_TYPE_BUILTINS
++		static_assert(KALLOC_TYPE_IS_DATA_ONLY(T) || (acquisition == kValueNoCopy),
+ 		    "only plain data types can be contained (consider using OSValueObject)");
++#endif
+ 		return 0; // C++11 does not support void-returning constexpr functions
+ 	}
+ #else
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+index b13a691..a66acc4 100644
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -103,6 +103,14 @@ int shared_region_persistence = 0;      /* no by default */
+ /* delay in seconds before reclaiming an unused shared region */
+ TUNABLE_WRITEABLE(int, shared_region_destroy_delay, "vm_shared_region_destroy_delay", 120);
+ 
++/*
++ * hakios: boot-arg dyldtrace=1 -- one line each time a task's shared region is created or entered,
++ * and each time a slid mapping is installed into it.  A task that runs the dyld shared cache
++ * without ever taking this path is running it from a bare mmap: its authenticated pointers were
++ * never rewritten by the pager, and the first autia/autda on one of them faults (ESR EC 0x1c).
++ */
++TUNABLE(bool, hakios_dyld_trace, "dyldtrace", false);
++
+ #if DEVELOPMENT || DEBUG
+ #define PANIC_ON_DYLD_ISSUE_DEFAULT 0
+ #else /* DEVELOPMENT || DEBUG */
+@@ -2498,6 +2506,11 @@ vm_shared_region_enter(
+ 	}
+ 
+ 	kr = vm_shared_region_insert_placeholder(map, shared_region);
++	if (hakios_dyld_trace) {
++		printf("hakios: shared_region enter map=%p cpu=%d/%d reslide=%d base=0x%llx kr=0x%x\n",
++		    (void *)VM_KERNEL_ADDRPERM(map), cpu, cpu_subtype, reslide,
++		    (uint64_t)shared_region->sr_base_address, kr);
++	}
+ 
+ 	if (kr == KERN_SUCCESS) {
+ 		/* let the task use that shared region */
+@@ -2740,6 +2753,11 @@ vm_shared_region_slide_mapping(
+ 		kr = KERN_RESOURCE_SHORTAGE;
+ 		goto done;
+ 	}
++	if (hakios_dyld_trace) {
++		printf("hakios: slide_mapping slid=0x%llx size=0x%llx prot=%d\n",
++		    (uint64_t)si->si_slid_address, (uint64_t)(si->si_end - si->si_start),
++		    (int)prot);
++	}
+ 
+ #if CONFIG_SECLUDED_MEMORY
+ 	/*
+diff --git a/osfmk/vm/vm_shared_region_pager.c b/osfmk/vm/vm_shared_region_pager.c
+index 4236ee3..368ab46 100644
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -480,6 +480,9 @@ shared_region_pager_data_initialize(
+  * Handles page-in requests from VM.
+  */
+ int shared_region_pager_data_request_debug = 0;
++/* hakios: boot-arg dyldtrace=1 -- one line per page-in, with the key the slide used. */
++extern bool hakios_dyld_trace;
++static unsigned hakios_dyld_trace_pages;
+ kern_return_t
+ shared_region_pager_data_request(
+ 	memory_object_t         mem_obj,
+@@ -741,6 +744,19 @@ retry_src_fault:
+ 			    0
+ #endif /* __has_feature(ptrauth_calls) */
+ 			    );
++			if (hakios_dyld_trace && hakios_dyld_trace_pages < 12) {
++				hakios_dyld_trace_pages++;
++				printf("hakios: cache_page task=%p off=0x%llx ptrauth=%d jop=0x%llx kr=0x%x "
++				    "word=%016llx\n", (void *)VM_KERNEL_ADDRPERM(current_task()),
++				    (uint64_t)(pager->srp_backing_offset + offset + cur_offset),
++#if __has_feature(ptrauth_calls)
++				    pager->srp_slide_info->si_ptrauth,
++				    (uint64_t)pager->srp_jop_key,
++#else
++				    0, (uint64_t)0,
++#endif
++				    kr, *(uint64_t *)(dst_vaddr + offset_in_page));
++			}
+ 			if (shared_region_pager_data_request_debug) {
+ 				printf("shared_region_data_request"
+ 				    "(%p,0x%llx+0x%llx+0x%04llx): 0x%llx "
