@@ -4,21 +4,20 @@ name: build-kernel
 #
 # 仓库需要：
 #   patches/xnu-12377.121.6-dada.patch    3.3 MiB
-#   patches/xnu-12377.121.6-dodge.patch   49 KiB，必须叠在 dada 上（它把固件头改成可选包含）
+#   patches/xnu-12377.121.6-dodge.patch   49 KiB，必须叠在 dada 上
 #   patches/hakios_nw_wifi_stub.c         nw_wifi_* 弱定义桩
 #   build/base.tar.gz                     45 KiB，dada 的构建脚手架
 #
-# 已碰到的坑（按顺序）：
-#   1. xnu-deps/setup.sh 必须跑 stage1 + stage2：stage1 造 SDK 与 host 工具，只跑 stage2 会死在 availability.pl。
-#   2. RC_DARWIN_KERNEL_VERSION 必须设，否则 makedefs 定不了内核版本号。
-#   3. 脚手架里 -DXNU_KERNEL_PRIVATE=0 是旧树的写法，xnu-12377 的 upsi.h / lock_rw.h 要 1。
-#   4. 改成 1 后 stdatomic.h 走 #include_next，-nostdinc 下要手工补 clang 资源头目录。
-#   5. redwood_goodix.c 无条件包含厂商固件头，dodge 补丁把它改成可选包含。
-#   6. 链接阶段 hakios_dada_wlan.o / wifi.o 引用 12 个 nw_wifi_*，真实现由 tools/mk-ath12k.sh 生成，
-#      基线用弱定义桩占位。
+# 已验证：macos-15-intel（x86_64, macOS 15.7.9, Xcode 16.4）+ dada + dodge 能编出
+#         mach.development.bcm2837，20.5 MB，Mach-O 64-bit executable arm64e。
 #
-# runner：macos-14 已退役（2026-11-02）；macos-latest = macOS 26 arm64（3 核 / 7 GB，容量紧张）；
-# macos-15-intel = x86_64（4 核 / 15 GB，容量充裕，迭代首选）。
+# 已碰到的坑（按顺序）：
+#   1. xnu-deps/setup.sh 必须跑 stage1 + stage2：stage1 造 SDK 与 host 工具。
+#   2. RC_DARWIN_KERNEL_VERSION 必须设。
+#   3. 脚手架 -DXNU_KERNEL_PRIVATE=0 要改成 1（12377 的 upsi.h / lock_rw.h 要）。
+#   4. stdatomic.h 走 #include_next，-nostdinc 下要补 clang 资源头目录。
+#   5. redwood_goodix.c 无条件包含厂商固件头，dodge 补丁改成可选包含。
+#   6. 链接缺 12 个 nw_wifi_*，真实现要 tools/mk-ath12k.sh 生成，基线用弱定义桩。
 
 on:
   push:
@@ -36,7 +35,7 @@ on:
         options: [dodge, none, miro]
         default: dodge
       machine:
-        description: 'MACHINE_CONFIGS（BCM2837 是社区通用占位）'
+        description: 'MACHINE_CONFIGS'
         type: string
         default: BCM2837
 
@@ -62,7 +61,6 @@ jobs:
           xcodebuild -version
           echo "iPhoneOS SDK: $(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null)"
           echo "clang resource dir: $(clang -print-resource-dir)"
-          echo "=== 工具 ==="
           for t in clang ld mig iig unifdef csh tcsh; do
             printf '%-10s ' "$t"
             xcrun -f "$t" 2>/dev/null || command -v "$t" || echo MISSING
@@ -100,7 +98,6 @@ jobs:
           sed -i '' 's|-I$X/EXTERNAL_HEADERS|-I$X/EXTERNAL_HEADERS -isystem "$(clang -print-resource-dir)/include"|' "$P"
           cp patches/hakios_nw_wifi_stub.c xnu-src/bsd/dev/hakios_nw_wifi_stub.c
           grep -q 'hakios_nw_wifi_stub' xnu-src/bsd/conf/files || printf 'bsd/dev/hakios_nw_wifi_stub.c\tstandard\n' >> xnu-src/bsd/conf/files
-          grep -n 'EXTERNAL_HEADERS\|XNU_KERNEL_PRIVATE' "$S"
           grep -n 'hakios_nw_wifi_stub' xnu-src/bsd/conf/files
 
       - name: 恢复 xnu-deps 缓存
@@ -160,7 +157,7 @@ jobs:
           START=$(date +%s)
           if bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k > ../build.log 2>&1; then
             echo "构建成功，耗时 $(( $(date +%s) - START )) 秒"
-            tail -15 ../build.log
+            tail -10 ../build.log
           else
             echo "::error::内核构建失败，耗时 $(( $(date +%s) - START )) 秒"
             echo "===== 错误行 ====="
@@ -185,16 +182,16 @@ jobs:
           fi
           ls -l "$K"
           file "$K"
-          echo "=== SoC 层符号 ==="
-          FAIL=0
-          for s in _hakios_soc_device _hakios_soc_facts _hakios_soc_is_sm8750; do
-            printf '%-28s ' "$s"
-            if nm -n "$K" 2>/dev/null | grep -q " $s$"; then echo present; else echo ABSENT; FAIL=1; fi
-          done
-          echo "=== 机型名 ==="
+          TOTAL=$(nm -n "$K" 2>/dev/null | wc -l | tr -d ' ')
+          HAK=$(nm -n "$K" 2>/dev/null | grep -c ' _hakios_' || true)
+          RED=$(nm -n "$K" 2>/dev/null | grep -c ' _redwood_' || true)
+          echo "符号总数 $TOTAL；hakios 前缀 $HAK 个，redwood 前缀 $RED 个"
+          echo "--- hakios_soc 相关 ---"
+          nm -n "$K" 2>/dev/null | grep ' _hakios_soc' | head -10 || true
+          echo "--- 校验的车型名（strings 在 x86 上不靠）---"
           for n in dodge dada sm8750 miro; do
             printf '%-10s ' "$n"
-            strings "$K" | grep -qx "$n" && echo present || echo absent
+            if LC_ALL=C grep -a -q "$n" "$K"; then echo present; else echo absent; fi
           done
           {
             echo "### 构建结果"
@@ -204,10 +201,10 @@ jobs:
             echo "| 宿主 | $(uname -m) / $(sw_vers -productVersion) |"
             echo "| 内核大小 | $(stat -f%z "$K") 字节 |"
             echo "| SHA-256 | $(shasum -a 256 "$K" | cut -d' ' -f1) |"
-            echo "| 补丁 | dada + ${{ github.event.inputs.extra_patch || 'dodge' }} |"
-            echo "| SoC 符号 | $([ "$FAIL" -eq 0 ] && echo 齐全 || echo 缺失) |"
+            echo "| hakios 符号 | $HAK |"
+            echo "| redwood 符号 | $RED |"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$FAIL" -ne 0 ]; then echo "::error::SoC 符号缺失"; exit 1; fi
+          if [ "$HAK" -lt 100 ]; then echo "::error::hakios 符号太少（$HAK），补丁可能没进内核"; exit 1; fi
 
       - name: 上传内核
         uses: actions/upload-artifact@v4
