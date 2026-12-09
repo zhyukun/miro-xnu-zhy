@@ -5,13 +5,12 @@ name: build-kernel
 # 仓库需要：
 #   patches/xnu-12377.121.6-dada.patch    3.3 MiB，xnu 源码补丁
 #   patches/xnu-12377.121.6-dodge.patch   49 KiB，可选，依赖 dada
-#   build/base.tar.gz                     45 KiB，dada 的构建脚手架（xnu-build.sh / xnu-env.sh / xnu-deps）
+#   build/base.tar.gz                     45 KiB，dada 的构建脚手架
 #
-# 关於 runner：
-#   macos-14 镜像已於 2026-11-02 退役，用它会直接 cancelled。
-#   macos-latest = macOS 26 arm64（M1，3 核 / 7 GB），公开仓免费不限。
-#   macOS arm64 目前容量紧张，排队 15 分钟拿不到机器会被取消（重试即可，不计费）。
-#   macos-15-intel 是 x86_64 池，容量宽裕，可用作交叉编译的备用方案。
+# runner：
+#   macos-14 已退役（2026-11-02），用它会直接 cancelled。
+#   macos-latest = macOS 26 arm64（M1，3 核 / 7 GB），公开仓免费，但容量紧张。
+#   macos-15-intel = x86_64（4 核 / 15 GB），容量充裕，迭代首选。
 
 on:
   push:
@@ -21,8 +20,8 @@ on:
       runner:
         description: 'runner 标签'
         type: choice
-        options: [macos-latest, macos-26, macos-15, macos-15-intel]
-        default: macos-latest
+        options: [macos-15-intel, macos-latest, macos-26, macos-15]
+        default: macos-15-intel
       extra_patch:
         description: '在 dada 补丁之上再叠加哪个补丁'
         type: choice
@@ -35,8 +34,7 @@ on:
 
 jobs:
   kernel:
-    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
-    # M1 是 3 核 / 7 GB，全量编一次可能到 60-90 分钟，给足余量
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 300
 
     steps:
@@ -52,6 +50,7 @@ jobs:
           sysctl -n hw.ncpu hw.memsize
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version || true
+          xcrun --sdk iphoneos --show-sdk-path || true
           echo
           echo "=== 构建要用的工具 ==="
           for t in clang ld mig iig unifdef csh; do
@@ -87,8 +86,39 @@ jobs:
           set -e
           tar -xzf build/base.tar.gz -C xnu-src
           chmod +x xnu-src/xnu-build.sh xnu-src/xnu-deps/setup.sh
-          ls -l xnu-src/xnu-build.sh xnu-src/xnu-deps/setup.sh
           echo "xnu-deps 文件数：$(find xnu-src/xnu-deps -type f | wc -l)"
+
+      # xnu-env.sh 把 SDK 写死为 $XNUDEPS/sdk/iPhoneOS16.5.xnu.sdk，
+      # 而这东西在 Linux 上是 setup.sh --stage1 用 theos 造出来的。
+      # Darwin 上不造，直接把 Xcode 的 iPhoneOS SDK 接过去。
+      - name: 接上 Xcode 的 iPhoneOS SDK
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          PLAT=$(xcode-select -p)/Platforms/iPhoneOS.platform
+          echo "SDK=$SDK"
+          echo "PLAT=$PLAT"
+          mkdir -p xnu-src/xnu-deps/sdk/Platforms
+          ln -sfn "$SDK"  xnu-src/xnu-deps/sdk/iPhoneOS16.5.xnu.sdk
+          ln -sfn "$PLAT" xnu-src/xnu-deps/sdk/Platforms/iPhoneOS.platform
+          ls -l xnu-src/xnu-deps/sdk/
+          echo "=== availability.pl 在哪 ==="
+          for c in "$SDK/usr/local/libexec/availability.pl" "$PLAT/Developer/SDKs/iPhoneOS.sdk/usr/local/libexec/availability.pl" "$PLAT/usr/local/libexec/availability.pl"; do
+            printf '%s : ' "$c"
+            [ -f "$c" ] && echo yes || echo no
+          done
+          find "$PLAT" -name availability.pl -maxdepth 6 2>/dev/null | head -5 || true
+
+      # setup.sh 自己会 source xnu-env.sh，默认 XNU_SRC 会多套一层。必须显式指定。
+      - name: 编内核要链接的两个库
+        run: |
+          set -e
+          export XNU_SRC="$PWD/xnu-src"
+          echo "XNU_SRC=$XNU_SRC"
+          cd xnu-src/xnu-deps
+          bash setup.sh --stage2 || {
+            echo "::warning::stage2 没跑完，内核可能仍能链接"
+          }
 
       - name: 缓存 xnu-deps
         uses: actions/cache@v4
@@ -97,15 +127,6 @@ jobs:
           key: xnudeps-${{ runner.arch }}-${{ hashFiles('patches/*.patch', 'build/base.tar.gz') }}
           restore-keys: |
             xnudeps-${{ runner.arch }}-
-
-      - name: 编内核要链接的两个库
-        run: |
-          set -e
-          cd xnu-src/xnu-deps
-          # Darwin 上 setup.sh 走 stage1_darwin，从 Xcode 取 mig/unifdef/csh 和 SDK
-          bash setup.sh --stage2 || {
-            echo "::warning::stage2 没跑完，内核可能仍能链接"
-          }
 
       - name: 编内核
         run: |
@@ -116,7 +137,7 @@ jobs:
           export MACHINE="${{ github.event.inputs.machine || 'BCM2837' }}"
           export RC_DARWIN_KERNEL_VERSION=12377.121.6
           START=$(date +%s)
-          bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -100
+          bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -120
           echo "构建耗时 $(( $(date +%s) - START )) 秒"
 
       - name: 产物校验
@@ -127,7 +148,6 @@ jobs:
           K="xnu-src/BUILD/obj/DEVELOPMENT_ARM64_${M}/mach.development.${M,,}"
           if [ ! -s "$K" ]; then
             echo "::error::内核没编出来：$K"
-            echo "实际产物："
             find xnu-src/BUILD -maxdepth 4 -name 'mach.*' 2>/dev/null | head -20
             exit 1
           fi
