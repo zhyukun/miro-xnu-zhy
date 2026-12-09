@@ -21,7 +21,8 @@ name: build-kernel
 #   6. 链接缺 12 个 nw_wifi_*，基线用弱定义桩占位。
 #   7. shell 里变量后面紧跟中文标点会被当成变量名的一部分，必须写成 ${VAR}。
 #   8. macos-14 镜像 2026-11-02 已退役；arm64 池常年排队超时，默认用 intel 池。
-#   9. grep 里写 " $s$" 时 $s 先展开，末尾 $ 变成字面量，符号永远匹配不到。
+#   9. set -o pipefail 下 `nm | grep -q` 会因 grep 提前关管道让 nm 吃 SIGPIPE，
+#      整条管道判失败，符号永远匹配不到。先把 nm 重定向到文件再 grep。
 
 on:
   push:
@@ -190,21 +191,24 @@ jobs:
           K="xnu-src/BUILD/obj/DEVELOPMENT_ARM64_${M}/mach.development.${L}"
           if [ ! -s "$K" ]; then
             echo "::error::missing kernel ${K}"
-            find xnu-src/BUILD -maxdepth 4 -name 'mach.*' 2>/dev/null | head -20
             exit 1
           fi
           ls -l "$K"
           file "$K"
-          TOTAL=$(nm -n "$K" 2>/dev/null | wc -l | tr -d ' ')
-          HAK=$(nm -n "$K" 2>/dev/null | grep -c ' _hakios_' || true)
-          RED=$(nm -n "$K" 2>/dev/null | grep -c ' _redwood_' || true)
+          # 先把符号表和字符串抽到文件，避免 pipefail + grep -q 的 SIGPIPE 假阳性。
+          nm -n "$K" > syms.txt 2>/dev/null || true
+          set +o pipefail
+          TOTAL=$(wc -l < syms.txt | tr -d ' ')
+          HAK=$(grep -c ' _hakios_' syms.txt || true)
+          RED=$(grep -c ' _redwood_' syms.txt || true)
           echo "symbols total=${TOTAL} hakios=${HAK} redwood=${RED}"
           echo '--- hakios_soc ---'
-          nm -n "$K" 2>/dev/null | grep ' _hakios_soc' | head -10 || true
+          grep ' _hakios_soc' syms.txt | head -10 || true
           echo '--- key symbols ---'
+          MISS=0
           for s in _hakios_soc_device _hakios_soc_facts _hakios_soc_is_sm8750 _hakios_soc_init; do
             printf '%-28s ' "$s"
-            if nm -n "$K" 2>/dev/null | grep -q " $s"; then echo present; else echo ABSENT; fi
+            if grep -q " $s\$" syms.txt; then echo present; else echo ABSENT; MISS=$((MISS+1)); fi
           done
           echo '--- vendor strings ---'
           for n in dodge dada sm8750 miro; do
@@ -226,7 +230,7 @@ jobs:
             echo "| redwood 符号 | ${RED} |"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "${HAK}" -lt 50 ]; then echo "::error::hakios symbols too few: ${HAK}"; exit 1; fi
-          if ! nm -n "$K" 2>/dev/null | grep -q ' _hakios_soc_is_sm8750'; then
+          if grep -q ' _hakios_soc_is_sm8750$' syms.txt; then :; else
             echo '::error::missing _hakios_soc_is_sm8750'
             exit 1
           fi
