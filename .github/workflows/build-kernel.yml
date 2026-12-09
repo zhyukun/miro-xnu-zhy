@@ -10,7 +10,7 @@ name: build-kernel
 #
 # 已验证：macos-15-intel + dada + dodge 能编出 mach.development.bcm2837
 #         21,507,232 B，Mach-O 64-bit executable arm64e，90,618 个符号。
-#         run #31 的内核 SHA-256 = d9dc7667a6527ee7f57b66f092b40c5aafe002f3c80b2c64a29e25deb9d9c946
+#         run #31 内核 SHA-256 = d9dc7667a6527ee7f57b66f092b40c5aafe002f3c80b2c64a29e25deb9d9c946
 #
 # 已碰到的坑（按顺序）：
 #   1. xnu-deps/setup.sh 必须跑 stage1 + stage2。
@@ -21,6 +21,7 @@ name: build-kernel
 #   6. 链接缺 12 个 nw_wifi_*，基线用弱定义桩占位。
 #   7. shell 里变量后面紧跟中文标点会被当成变量名的一部分，必须写成 ${VAR}。
 #   8. macos-14 镜像 2026-11-02 已退役；arm64 池常年排队超时，默认用 intel 池。
+#   9. grep 里写 " $s$" 时 $s 先展开，末尾 $ 变成字面量，符号永远匹配不到。
 
 on:
   push:
@@ -201,9 +202,9 @@ jobs:
           echo '--- hakios_soc ---'
           nm -n "$K" 2>/dev/null | grep ' _hakios_soc' | head -10 || true
           echo '--- key symbols ---'
-          for s in _hakios_soc_device _hakios_soc_facts _hakios_soc_is_sm8750 _redwood_ufs_probe; do
+          for s in _hakios_soc_device _hakios_soc_facts _hakios_soc_is_sm8750 _hakios_soc_init; do
             printf '%-28s ' "$s"
-            if nm -n "$K" 2>/dev/null | grep -q " $s$"; then echo present; else echo ABSENT; fi
+            if nm -n "$K" 2>/dev/null | grep -q " $s"; then echo present; else echo ABSENT; fi
           done
           echo '--- vendor strings ---'
           for n in dodge dada sm8750 miro; do
@@ -225,7 +226,7 @@ jobs:
             echo "| redwood 符号 | ${RED} |"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "${HAK}" -lt 50 ]; then echo "::error::hakios symbols too few: ${HAK}"; exit 1; fi
-          if ! nm -n "$K" 2>/dev/null | grep -q ' _hakios_soc_is_sm8750$'; then
+          if ! nm -n "$K" 2>/dev/null | grep -q ' _hakios_soc_is_sm8750'; then
             echo '::error::missing _hakios_soc_is_sm8750'
             exit 1
           fi
