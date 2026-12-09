@@ -2,39 +2,42 @@ name: build-kernel
 
 # miro（Redmi K80 Pro / SM8750）XNU 基线构建
 #
-# 目的：验证 xnu-12377.121.6 + dada 补丁能否在 macOS 宿主编出 arm64e 内核。
-#
-# 仓库需要的内容：
-#   .github/workflows/build-kernel.yml    本文件
-#   patches/xnu-12377.121.6-dada.patch    3.3 MiB，xnu 源码补丁（99 个新增驱动 + 171 处改动）
+# 仓库需要：
+#   patches/xnu-12377.121.6-dada.patch    3.3 MiB，xnu 源码补丁
 #   patches/xnu-12377.121.6-dodge.patch   49 KiB，可选，依赖 dada
-#   build/base.tar.gz                     45 KiB，dada 的构建脚手架：
-#                                         xnu-build.sh / xnu-env.sh / xnu-deps/
-#                                         这三个不在补丁里，必须单独带
+#   build/base.tar.gz                     45 KiB，dada 的构建脚手架（xnu-build.sh / xnu-env.sh / xnu-deps）
 #
-# 注意 runs-on：macos-14 在本账号解析成 macos-14-arm64-us-default，
-# 会报 configuration is not supported 并在 1 秒内 cancel。改用 macos-latest。
+# 关於 runner：
+#   macos-14 镜像已於 2026-11-02 退役，用它会直接 cancelled。
+#   macos-latest = macOS 26 arm64（M1，3 核 / 7 GB），公开仓免费不限。
+#   macOS arm64 目前容量紧张，排队 15 分钟拿不到机器会被取消（重试即可，不计费）。
+#   macos-15-intel 是 x86_64 池，容量宽裕，可用作交叉编译的备用方案。
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
     inputs:
+      runner:
+        description: 'runner 标签'
+        type: choice
+        options: [macos-latest, macos-26, macos-15, macos-15-intel]
+        default: macos-latest
       extra_patch:
         description: '在 dada 补丁之上再叠加哪个补丁'
         type: choice
         options: [none, dodge, miro]
         default: none
       machine:
-        description: 'MACHINE_CONFIGS（沿用 BCM2837 占位）'
+        description: 'MACHINE_CONFIGS（BCM2837 是社区通用占位）'
         type: string
         default: BCM2837
 
 jobs:
   kernel:
-    runs-on: macos-latest
-    timeout-minutes: 120
+    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
+    # M1 是 3 核 / 7 GB，全量编一次可能到 60-90 分钟，给足余量
+    timeout-minutes: 300
 
     steps:
       - uses: actions/checkout@v4
@@ -46,6 +49,7 @@ jobs:
           echo "=== 宿主 ==="
           sw_vers
           uname -m
+          sysctl -n hw.ncpu hw.memsize
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version || true
           echo
@@ -90,9 +94,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: xnu-src/xnu-deps/build
-          key: xnudeps-${{ runner.os }}-${{ hashFiles('patches/*.patch', 'build/base.tar.gz') }}
+          key: xnudeps-${{ runner.arch }}-${{ hashFiles('patches/*.patch', 'build/base.tar.gz') }}
           restore-keys: |
-            xnudeps-${{ runner.os }}-
+            xnudeps-${{ runner.arch }}-
 
       - name: 编内核要链接的两个库
         run: |
@@ -111,7 +115,9 @@ jobs:
           export XNU_ARCH=arm64e
           export MACHINE="${{ github.event.inputs.machine || 'BCM2837' }}"
           export RC_DARWIN_KERNEL_VERSION=12377.121.6
-          bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -80
+          START=$(date +%s)
+          bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -100
+          echo "构建耗时 $(( $(date +%s) - START )) 秒"
 
       - name: 产物校验
         id: check
@@ -153,7 +159,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: kernel-miro
+          name: kernel-miro-${{ github.run_number }}
           path: xnu-src/BUILD/obj/DEVELOPMENT_ARM64_*/mach.development.*
           if-no-files-found: error
           retention-days: 14
