@@ -5,27 +5,20 @@ name: build-kernel
 # 仓库需要：
 #   patches/xnu-12377.121.6-dada.patch    3.3 MiB
 #   patches/xnu-12377.121.6-dodge.patch   49 KiB，必须叠在 dada 上（它把固件头改成可选包含）
+#   patches/hakios_nw_wifi_stub.c         nw_wifi_* 弱定义桩
 #   build/base.tar.gz                     45 KiB，dada 的构建脚手架
 #
-# 已知坑（按碰到顺序）：
-#   1. xnu-deps/setup.sh 必须跑 stage1 + stage2。stage1 造 SDK（Xcode 的 iPhoneOS SDK
-#      链接场 + usr/local 里的 availability.pl）、host/bin 工具、拉 AvailabilityVersions /
-#      libdispatch / libpthread / macOS13.3 SDK。只跑 stage2 会死在 availability.pl。
-#   2. makedefs/MakeInc.kernel 靠 RC_DARWIN_KERNEL_VERSION 定版本号，不设就死。
-#   3. setup.sh 里编 libfirehose_kernel.a 用的是 -DXNU_KERNEL_PRIVATE=0，那是旧树的写法；
-#      xnu-12377 的 osfmk/kern/upsi.h 和 lock_rw.h 用 `#if !XNU_KERNEL_PRIVATE` 拦私有头，
-#      必须改成 1。
-#   4. 改成 1 以后 EXTERNAL_HEADERS/stdatomic.h 会走 `#include_next <stdatomic.h>`，
-#      而脚手架又用了 -nostdinc，clang 自己的内建头目录（resource dir）也不在搜索路径里，
-#      于是找不到 stdatomic.h。两处编译命令都得补 -isystem $(clang -print-resource-dir)/include。
-#   5. redwood_goodix.c 无条件包含 redwood_focaltech_fw.h（厂商固件，不在仓库里），
-#      dodge 补丁把它改成 __has_include 并补了无固件的分支。所以 dada 必须 + dodge。
-#   6. 链接阶段 hakios_dada_wlan.o / hakios_dada_wifi.o 引用 12 个 nw_wifi_* 符号，
-#      这些由 tools/mk-ath12k.sh 生成的 ath12k 驱动提供（需要 REDWOOD_LX）。
-#      基线不接真驱动，这里补一份弱定义桩。
+# 已碰到的坑（按顺序）：
+#   1. xnu-deps/setup.sh 必须跑 stage1 + stage2：stage1 造 SDK 与 host 工具，只跑 stage2 会死在 availability.pl。
+#   2. RC_DARWIN_KERNEL_VERSION 必须设，否则 makedefs 定不了内核版本号。
+#   3. 脚手架里 -DXNU_KERNEL_PRIVATE=0 是旧树的写法，xnu-12377 的 upsi.h / lock_rw.h 要 1。
+#   4. 改成 1 后 stdatomic.h 走 #include_next，-nostdinc 下要手工补 clang 资源头目录。
+#   5. redwood_goodix.c 无条件包含厂商固件头，dodge 补丁把它改成可选包含。
+#   6. 链接阶段 hakios_dada_wlan.o / wifi.o 引用 12 个 nw_wifi_*，真实现由 tools/mk-ath12k.sh 生成，
+#      基线用弱定义桩占位。
 #
-# runner：macos-14 已退役（2026-11-02），macos-latest = macOS 26 arm64（M1，3 核 / 7 GB，
-# 容量紧张），macos-15-intel = x86_64（4 核 / 15 GB，容量充裕，迭代首选）。
+# runner：macos-14 已退役（2026-11-02）；macos-latest = macOS 26 arm64（3 核 / 7 GB，容量紧张）；
+# macos-15-intel = x86_64（4 核 / 15 GB，容量充裕，迭代首选）。
 
 on:
   push:
@@ -67,17 +60,12 @@ jobs:
           uname -m
           sysctl -n hw.ncpu hw.memsize
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version || true
+          echo "iPhoneOS SDK: $(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null)"
           echo "clang resource dir: $(clang -print-resource-dir)"
           echo "=== 工具 ==="
           for t in clang ld mig iig unifdef csh tcsh; do
             printf '%-10s ' "$t"
             xcrun -f "$t" 2>/dev/null || command -v "$t" || echo MISSING
-          done
-          echo "=== stage1 需要的 ==="
-          for t in git curl tar xz make clang flex bison m4 perl python3; do
-            printf '%-10s ' "$t"
-            command -v "$t" >/dev/null && echo ok || echo MISSING
           done
 
       - name: 取内核源码并打补丁
@@ -102,7 +90,7 @@ jobs:
           chmod +x xnu-src/xnu-build.sh xnu-src/xnu-deps/setup.sh
           echo "xnu-deps 文件数：$(find xnu-src/xnu-deps -type f | wc -l)"
 
-      - name: 矫正脚手架的旧版编译标志
+      - name: 矫正脚手架旧标志并挂上 nw_wifi 桩
         run: |
           set -e
           S=xnu-src/xnu-deps/setup.sh
@@ -110,44 +98,11 @@ jobs:
           sed -i '' 's/-DXNU_KERNEL_PRIVATE=0/-DXNU_KERNEL_PRIVATE=1/' "$S"
           sed -i '' 's|-I$XNU_SRC/EXTERNAL_HEADERS|-I$XNU_SRC/EXTERNAL_HEADERS -isystem "$(clang -print-resource-dir)/include"|' "$S"
           sed -i '' 's|-I$X/EXTERNAL_HEADERS|-I$X/EXTERNAL_HEADERS -isystem "$(clang -print-resource-dir)/include"|' "$P"
+          cp patches/hakios_nw_wifi_stub.c xnu-src/bsd/dev/hakios_nw_wifi_stub.c
+          grep -q 'hakios_nw_wifi_stub' xnu-src/bsd/conf/files || printf 'bsd/dev/hakios_nw_wifi_stub.c\tstandard\n' >> xnu-src/bsd/conf/files
           grep -n 'EXTERNAL_HEADERS\|XNU_KERNEL_PRIVATE' "$S"
-          grep -n 'EXTERNAL_HEADERS' "$P"
-
-      - name: 补 nw_wifi 弱定义桩
-        run: |
-          set -e
-          cat > xnu-src/bsd/dev/hakios_nw_wifi_stub.c <<'EOF'
-/*
- * 没有 mk-ath12k.sh 生成的 ath12k 驱动（REDWOOD_LX）时，
- * hakios_dada_wlan.c / hakios_dada_wifi.c 仍会引用 nw_wifi_*。
- * 这里给弱定义，让内核能链上；真驱动编进来后会覆盖。
- */
-#define NW_WEAK __attribute__((weak))
-
-typedef unsigned long nw_ulong_t;
-
-NW_WEAK int nw_wifi_start(void *plat, void *board) { (void)plat; (void)board; return -1; }
-NW_WEAK int nw_wifi_step(void) { return 0; }
-NW_WEAK void nw_wifi_stop(void) { }
-NW_WEAK int nw_wifi_scan(const void *ssid, nw_ulong_t len) { (void)ssid; (void)len; return -1; }
-NW_WEAK int nw_wifi_connect(void *bss) { (void)bss; return -1; }
-NW_WEAK int nw_wifi_disconnect(void) { return -1; }
-NW_WEAK int nw_wifi_tx(const void *p, nw_ulong_t n) { (void)p; (void)n; return -1; }
-NW_WEAK int nw_wifi_status_get(void *st) { (void)st; return -1; }
-NW_WEAK int nw_wifi_bss_count(void) { return 0; }
-NW_WEAK int nw_wifi_bss_get(int i, void *bss) { (void)i; (void)bss; return -1; }
-NW_WEAK int nw_wifi_set_events(const void *ev) { (void)ev; return -1; }
-
-/* 数据符号：只保证地址存在，layout 由引用方自己的声明决定 */
-NW_WEAK char nw_wifi_stats[256];
-NW_WEAK unsigned long long nw_wifi_where[8];
-EOF
-          grep -q 'hakios_nw_wifi_stub' xnu-src/bsd/conf/files || \
-            printf 'bsd/dev/hakios_nw_wifi_stub.c\tstandard\n' >> xnu-src/bsd/conf/files
           grep -n 'hakios_nw_wifi_stub' xnu-src/bsd/conf/files
 
-      # stage1 要拉 AvailabilityVersions / libdispatch / libpthread / macOS13.3 SDK，
-      # 很耗时，整块缓存。Xcode 镜像换了 symlink 会断，setup.sh 自己会重建。
       - name: 恢复 xnu-deps 缓存
         uses: actions/cache/restore@v4
         with:
@@ -196,7 +151,6 @@ EOF
             xnu-src/xnu-deps/libpthread
           key: xnudeps-${{ runner.arch }}-${{ hashFiles('patches/*.patch', 'build/base.tar.gz') }}
 
-      # 全程写 build.log；失败时把带 error 的行打出来，不靠 tail 吞错。
       - name: 编内核
         run: |
           set -euo pipefail
