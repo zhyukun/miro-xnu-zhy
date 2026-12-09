@@ -14,7 +14,10 @@ name: build-kernel
 #   2. makedefs/MakeInc.kernel 靠 RC_DARWIN_KERNEL_VERSION 定版本号，不设就死。
 #   3. setup.sh 里编 libfirehose_kernel.a 用的是 -DXNU_KERNEL_PRIVATE=0，那是旧树的写法；
 #      xnu-12377 的 osfmk/kern/upsi.h 和 lock_rw.h 用 `#if !XNU_KERNEL_PRIVATE` 拦私有头，
-#      必须改成 1，否则 exporthdrs 之后的静态库编译会报 “upsi.h is XNU private”。
+#      必须改成 1。
+#   4. 改成 1 以后 EXTERNAL_HEADERS/stdatomic.h 会走 `#include_next <stdatomic.h>`，
+#      而脚手架又用了 -nostdinc，clang 自己的内建头目录（resource dir）也不在搜索路径里，
+#      于是找不到 stdatomic.h。所以两处编译命令都得补 -isystem $(clang -print-resource-dir)/include。
 #
 # runner：macos-14 已退役（2026-11-02），macos-latest = macOS 26 arm64（M1，3 核 / 7 GB，
 # 容量紧张），macos-15-intel = x86_64（4 核 / 15 GB，容量充裕，迭代首选）。
@@ -61,6 +64,7 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version || true
           xcrun --sdk iphoneos --show-sdk-path || true
+          echo "clang resource dir: $(clang -print-resource-dir)"
           echo "=== 工具 ==="
           for t in clang ld mig iig unifdef csh tcsh; do
             printf '%-10s ' "$t"
@@ -94,16 +98,19 @@ jobs:
           chmod +x xnu-src/xnu-build.sh xnu-src/xnu-deps/setup.sh
           echo "xnu-deps 文件数：$(find xnu-src/xnu-deps -type f | wc -l)"
 
-      - name: 矫正脚手架里的旧版编译标志
+      - name: 矫正脚手架的旧版编译标志
         run: |
           set -e
-          F=xnu-src/xnu-deps/setup.sh
-          before=$(grep -c -- '-DXNU_KERNEL_PRIVATE=0' "$F" || true)
-          sed -i '' 's/-DXNU_KERNEL_PRIVATE=0/-DXNU_KERNEL_PRIVATE=1/' "$F"
-          after=$(grep -c -- '-DXNU_KERNEL_PRIVATE=0' "$F" || true)
-          echo "旧标志由 $before 处改为 0 处"
-          [ "$after" = "0" ] || { echo "::error::依旧存在 -DXNU_KERNEL_PRIVATE=0"; exit 1; }
-          grep -n 'XNU_KERNEL_PRIVATE' "$F"
+          S=xnu-src/xnu-deps/setup.sh
+          P=xnu-src/xnu-deps/build/pthread/build.sh
+          sed -i '' 's/-DXNU_KERNEL_PRIVATE=0/-DXNU_KERNEL_PRIVATE=1/' "$S"
+          grep -c -- '-DXNU_KERNEL_PRIVATE=1' "$S"
+          sed -i '' 's|-I$XNU_SRC/EXTERNAL_HEADERS|-I$XNU_SRC/EXTERNAL_HEADERS -isystem "$(clang -print-resource-dir)/include"|' "$S"
+          sed -i '' 's|-I$X/EXTERNAL_HEADERS|-I$X/EXTERNAL_HEADERS -isystem "$(clang -print-resource-dir)/include"|' "$P"
+          echo '--- setup.sh ---'
+          grep -n 'EXTERNAL_HEADERS\|XNU_KERNEL_PRIVATE' "$S"
+          echo '--- pthread/build.sh ---'
+          grep -n 'EXTERNAL_HEADERS' "$P"
 
       # stage1 要拉 AvailabilityVersions / libdispatch / libpthread / macOS13.3 SDK，
       # 很耗时，整块缓存。Xcode 镜像换了 symlink 会断，setup.sh 自己会重建。
@@ -137,8 +144,8 @@ jobs:
           export XNU_SRC="$PWD/xnu-src"
           cd xnu-src/xnu-deps
           if ! bash setup.sh --stage2; then
-            echo "===== exporthdrs.log 尾部 ====="
-            tail -60 exporthdrs.log 2>/dev/null || echo "(没有 exporthdrs.log)"
+            echo "===== exporthdrs.log 里的错误 ====="
+            grep -n -m 30 'error:\|Error [0-9]\|\*\*\*' exporthdrs.log 2>/dev/null || tail -40 exporthdrs.log 2>/dev/null || true
             exit 1
           fi
 
@@ -164,7 +171,7 @@ jobs:
           export XNU_SRC="$PWD"
           export MACHINE="${{ github.event.inputs.machine || 'BCM2837' }}"
           START=$(date +%s)
-          bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -150
+          bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -200
           echo "构建耗时 $(( $(date +%s) - START )) 秒"
 
       - name: 产物校验
