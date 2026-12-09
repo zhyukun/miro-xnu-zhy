@@ -12,12 +12,13 @@ name: build-kernel
 #         mach.development.bcm2837，20.5 MB，Mach-O 64-bit executable arm64e。
 #
 # 已碰到的坑（按顺序）：
-#   1. xnu-deps/setup.sh 必须跑 stage1 + stage2：stage1 造 SDK 与 host 工具。
+#   1. xnu-deps/setup.sh 必须跑 stage1 + stage2。
 #   2. RC_DARWIN_KERNEL_VERSION 必须设。
-#   3. 脚手架 -DXNU_KERNEL_PRIVATE=0 要改成 1（12377 的 upsi.h / lock_rw.h 要）。
+#   3. 脚手架 -DXNU_KERNEL_PRIVATE=0 要改成 1。
 #   4. stdatomic.h 走 #include_next，-nostdinc 下要补 clang 资源头目录。
 #   5. redwood_goodix.c 无条件包含厂商固件头，dodge 补丁改成可选包含。
-#   6. 链接缺 12 个 nw_wifi_*，真实现要 tools/mk-ath12k.sh 生成，基线用弱定义桩。
+#   6. 链接缺 12 个 nw_wifi_*，基线用弱定义桩占位。
+#   7. shell 里变量后面紧跟中文标点会被当成变量名的一部分，必须写成 ${VAR}。
 
 on:
   push:
@@ -79,14 +80,14 @@ jobs:
             P="../patches/xnu-12377.121.6-${EXTRA}.patch"
             if [ -f "$P" ]; then git apply --whitespace=nowarn "$P"; else echo "::error::缺补丁 $P"; exit 1; fi
           fi
-          echo "改动文件：$(git status --porcelain | wc -l)"
+          echo "changed: $(git status --porcelain | wc -l)"
 
       - name: 解包构建脚手架
         run: |
           set -e
           tar -xzf build/base.tar.gz -C xnu-src
           chmod +x xnu-src/xnu-build.sh xnu-src/xnu-deps/setup.sh
-          echo "xnu-deps 文件数：$(find xnu-src/xnu-deps -type f | wc -l)"
+          echo "xnu-deps files: $(find xnu-src/xnu-deps -type f | wc -l)"
 
       - name: 矫正脚手架旧标志并挂上 nw_wifi 桩
         run: |
@@ -121,14 +122,14 @@ jobs:
           cd xnu-src/xnu-deps
           bash setup.sh --stage1
           ls -l host/bin/migcom host/bin/xnu-clang 2>/dev/null || true
-          test -f sdk/iPhoneOS16.5.xnu.sdk/usr/local/libexec/availability.pl && echo "availability.pl 就位"
+          test -f sdk/iPhoneOS16.5.xnu.sdk/usr/local/libexec/availability.pl && echo "availability.pl ready"
 
       - name: stage2（exporthdrs + 两个静态库）
         run: |
           export XNU_SRC="$PWD/xnu-src"
           cd xnu-src/xnu-deps
           if ! bash setup.sh --stage2; then
-            echo "===== exporthdrs.log 里的错误 ====="
+            echo "===== exporthdrs.log ====="
             grep -n -m 30 'error:\|Error [0-9]\|\*\*\*' exporthdrs.log 2>/dev/null || tail -40 exporthdrs.log 2>/dev/null || true
             exit 1
           fi
@@ -156,18 +157,27 @@ jobs:
           export MACHINE="${{ github.event.inputs.machine || 'BCM2837' }}"
           START=$(date +%s)
           if bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k > ../build.log 2>&1; then
-            echo "构建成功，耗时 $(( $(date +%s) - START )) 秒"
+            echo "build ok in $(( $(date +%s) - START )) s"
             tail -10 ../build.log
           else
-            echo "::error::内核构建失败，耗时 $(( $(date +%s) - START )) 秒"
-            echo "===== 错误行 ====="
+            echo "::error::build failed in $(( $(date +%s) - START )) s"
+            echo "===== errors ====="
             grep -n 'error:\|Error [0-9]\|\*\*\*' ../build.log | head -40 || true
-            echo "===== 未定义符号 ====="
+            echo "===== undefined ====="
             grep -o '"_[A-Za-z0-9_]*"' ../build.log | sort -u | head -40 || true
-            echo "===== 日志尾部 ====="
+            echo "===== tail ====="
             tail -30 ../build.log
             exit 1
           fi
+
+      # 先传产物，再校验，避免校验脚本自身出问题时丢掉内核。
+      - name: 上传内核
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-miro-${{ github.run_number }}
+          path: xnu-src/BUILD/obj/DEVELOPMENT_ARM64_*/mach.development.*
+          if-no-files-found: error
+          retention-days: 14
 
       - name: 产物校验
         run: |
@@ -176,7 +186,7 @@ jobs:
           L=$(echo "$M" | tr 'A-Z' 'a-z')
           K="xnu-src/BUILD/obj/DEVELOPMENT_ARM64_${M}/mach.development.${L}"
           if [ ! -s "$K" ]; then
-            echo "::error::内核没编出来：$K"
+            echo "::error::missing kernel $K"
             find xnu-src/BUILD -maxdepth 4 -name 'mach.*' 2>/dev/null | head -20
             exit 1
           fi
@@ -185,34 +195,26 @@ jobs:
           TOTAL=$(nm -n "$K" 2>/dev/null | wc -l | tr -d ' ')
           HAK=$(nm -n "$K" 2>/dev/null | grep -c ' _hakios_' || true)
           RED=$(nm -n "$K" 2>/dev/null | grep -c ' _redwood_' || true)
-          echo "符号总数 $TOTAL；hakios 前缀 $HAK 个，redwood 前缀 $RED 个"
-          echo "--- hakios_soc 相关 ---"
+          echo "symbols total=${TOTAL} hakios=${HAK} redwood=${RED}"
+          echo '--- hakios_soc ---'
           nm -n "$K" 2>/dev/null | grep ' _hakios_soc' | head -10 || true
-          echo "--- 校验的车型名（strings 在 x86 上不靠）---"
+          echo '--- names ---'
           for n in dodge dada sm8750 miro; do
             printf '%-10s ' "$n"
             if LC_ALL=C grep -a -q "$n" "$K"; then echo present; else echo absent; fi
           done
           {
-            echo "### 构建结果"
-            echo ""
-            echo "| 项 | 值 |"
-            echo "| --- | --- |"
+            echo '### 构建结果'
+            echo ''
+            echo '| 项 | 值 |'
+            echo '| --- | --- |'
             echo "| 宿主 | $(uname -m) / $(sw_vers -productVersion) |"
             echo "| 内核大小 | $(stat -f%z "$K") 字节 |"
             echo "| SHA-256 | $(shasum -a 256 "$K" | cut -d' ' -f1) |"
-            echo "| hakios 符号 | $HAK |"
-            echo "| redwood 符号 | $RED |"
+            echo "| hakios 符号 | ${HAK} |"
+            echo "| redwood 符号 | ${RED} |"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$HAK" -lt 100 ]; then echo "::error::hakios 符号太少（$HAK），补丁可能没进内核"; exit 1; fi
-
-      - name: 上传内核
-        uses: actions/upload-artifact@v4
-        with:
-          name: kernel-miro-${{ github.run_number }}
-          path: xnu-src/BUILD/obj/DEVELOPMENT_ARM64_*/mach.development.*
-          if-no-files-found: error
-          retention-days: 14
+          if [ "$HAK" -lt 100 ]; then echo "::error::hakios symbols too few: $HAK"; exit 1; fi
 
       - name: 上传构建日志
         if: always()
