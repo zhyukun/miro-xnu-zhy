@@ -17,7 +17,7 @@ name: build-kernel
 #      必须改成 1。
 #   4. 改成 1 以后 EXTERNAL_HEADERS/stdatomic.h 会走 `#include_next <stdatomic.h>`，
 #      而脚手架又用了 -nostdinc，clang 自己的内建头目录（resource dir）也不在搜索路径里，
-#      于是找不到 stdatomic.h。所以两处编译命令都得补 -isystem $(clang -print-resource-dir)/include。
+#      于是找不到 stdatomic.h。两处编译命令都得补 -isystem $(clang -print-resource-dir)/include。
 #
 # runner：macos-14 已退役（2026-11-02），macos-latest = macOS 26 arm64（M1，3 核 / 7 GB，
 # 容量紧张），macos-15-intel = x86_64（4 核 / 15 GB，容量充裕，迭代首选）。
@@ -104,7 +104,6 @@ jobs:
           S=xnu-src/xnu-deps/setup.sh
           P=xnu-src/xnu-deps/build/pthread/build.sh
           sed -i '' 's/-DXNU_KERNEL_PRIVATE=0/-DXNU_KERNEL_PRIVATE=1/' "$S"
-          grep -c -- '-DXNU_KERNEL_PRIVATE=1' "$S"
           sed -i '' 's|-I$XNU_SRC/EXTERNAL_HEADERS|-I$XNU_SRC/EXTERNAL_HEADERS -isystem "$(clang -print-resource-dir)/include"|' "$S"
           sed -i '' 's|-I$X/EXTERNAL_HEADERS|-I$X/EXTERNAL_HEADERS -isystem "$(clang -print-resource-dir)/include"|' "$P"
           echo '--- setup.sh ---'
@@ -164,6 +163,7 @@ jobs:
             xnu-src/xnu-deps/libpthread
           key: xnudeps-${{ runner.arch }}-${{ hashFiles('patches/*.patch', 'build/base.tar.gz') }}
 
+      # 全程写 build.log；失败时把带 error 的行打出来，不靠 tail 吞错。
       - name: 编内核
         run: |
           set -euo pipefail
@@ -171,8 +171,17 @@ jobs:
           export XNU_SRC="$PWD"
           export MACHINE="${{ github.event.inputs.machine || 'BCM2837' }}"
           START=$(date +%s)
-          bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k 2>&1 | tail -200
-          echo "构建耗时 $(( $(date +%s) - START )) 秒"
+          if bash xnu-build.sh -j"$(sysctl -n hw.ncpu)" -k > ../build.log 2>&1; then
+            echo "构建成功，耗时 $(( $(date +%s) - START )) 秒"
+            tail -15 ../build.log
+          else
+            echo "::error::内核构建失败，耗时 $(( $(date +%s) - START )) 秒"
+            echo "===== 错误行 ====="
+            grep -n 'error:\|Error [0-9]\|\*\*\*' ../build.log | head -40 || true
+            echo "===== 日志尾部 ====="
+            tail -30 ../build.log
+            exit 1
+          fi
 
       - name: 产物校验
         run: |
@@ -225,7 +234,7 @@ jobs:
         with:
           name: logs-${{ github.run_number }}
           path: |
+            build.log
             xnu-src/xnu-deps/*.log
-            xnu-src/BUILD/obj/*/*.log
           if-no-files-found: ignore
           retention-days: 7
