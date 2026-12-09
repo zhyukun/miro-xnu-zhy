@@ -7,12 +7,14 @@ name: build-kernel
 #   patches/xnu-12377.121.6-dodge.patch   49 KiB，可选，依赖 dada
 #   build/base.tar.gz                     45 KiB，dada 的构建脚手架
 #
-# 关键：xnu-deps/setup.sh 必须跑 stage1 + stage2。
-#   stage1 造 SDK（Xcode 的 iPhoneOS SDK 链接场 + usr/local 里的 availability.pl）、
-#          host/bin 工具（migcom / ld64 / xnu-clang …）、拉 AvailabilityVersions /
-#          libdispatch / libpthread / macOS13.3 SDK。
-#   stage2 先把内核头文件 exporthdrs 到 SDK，再编两个要链接的静态库。
-#   makedefs/MakeInc.kernel 靠 RC_DARWIN_KERNEL_VERSION 定版本号，不设就死。
+# 已知坑（按碰到顺序）：
+#   1. xnu-deps/setup.sh 必须跑 stage1 + stage2。stage1 造 SDK（Xcode 的 iPhoneOS SDK
+#      链接场 + usr/local 里的 availability.pl）、host/bin 工具、拉 AvailabilityVersions /
+#      libdispatch / libpthread / macOS13.3 SDK。只跑 stage2 会死在 availability.pl。
+#   2. makedefs/MakeInc.kernel 靠 RC_DARWIN_KERNEL_VERSION 定版本号，不设就死。
+#   3. setup.sh 里编 libfirehose_kernel.a 用的是 -DXNU_KERNEL_PRIVATE=0，那是旧树的写法；
+#      xnu-12377 的 osfmk/kern/upsi.h 和 lock_rw.h 用 `#if !XNU_KERNEL_PRIVATE` 拦私有头，
+#      必须改成 1，否则 exporthdrs 之后的静态库编译会报 “upsi.h is XNU private”。
 #
 # runner：macos-14 已退役（2026-11-02），macos-latest = macOS 26 arm64（M1，3 核 / 7 GB，
 # 容量紧张），macos-15-intel = x86_64（4 核 / 15 GB，容量充裕，迭代首选）。
@@ -92,6 +94,17 @@ jobs:
           chmod +x xnu-src/xnu-build.sh xnu-src/xnu-deps/setup.sh
           echo "xnu-deps 文件数：$(find xnu-src/xnu-deps -type f | wc -l)"
 
+      - name: 矫正脚手架里的旧版编译标志
+        run: |
+          set -e
+          F=xnu-src/xnu-deps/setup.sh
+          before=$(grep -c -- '-DXNU_KERNEL_PRIVATE=0' "$F" || true)
+          sed -i '' 's/-DXNU_KERNEL_PRIVATE=0/-DXNU_KERNEL_PRIVATE=1/' "$F"
+          after=$(grep -c -- '-DXNU_KERNEL_PRIVATE=0' "$F" || true)
+          echo "旧标志由 $before 处改为 0 处"
+          [ "$after" = "0" ] || { echo "::error::依旧存在 -DXNU_KERNEL_PRIVATE=0"; exit 1; }
+          grep -n 'XNU_KERNEL_PRIVATE' "$F"
+
       # stage1 要拉 AvailabilityVersions / libdispatch / libpthread / macOS13.3 SDK，
       # 很耗时，整块缓存。Xcode 镜像换了 symlink 会断，setup.sh 自己会重建。
       - name: 恢复 xnu-deps 缓存
@@ -124,9 +137,8 @@ jobs:
           export XNU_SRC="$PWD/xnu-src"
           cd xnu-src/xnu-deps
           if ! bash setup.sh --stage2; then
-            echo "===== exporthdrs.log ====="
-            tail -200 exporthdrs.log 2>/dev/null || echo "(没有 exporthdrs.log)"
-            ls -l *.log 2>/dev/null || true
+            echo "===== exporthdrs.log 尾部 ====="
+            tail -60 exporthdrs.log 2>/dev/null || echo "(没有 exporthdrs.log)"
             exit 1
           fi
 
