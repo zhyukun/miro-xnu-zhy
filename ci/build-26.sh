@@ -228,7 +228,7 @@ echo "   clang: $(clang --version | head -1)"
 echo "   xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ')"
 cd "$ROOT/unixnu"
 set +e
-./unixnu build kernel --os "$OS_VER" -D "$ROOT/unixnu-miro" -j "$JOBS" \
+./unixnu build kernel --os "$OS_VER" -D "$ROOT/unixnu-miro" -j "$JOBS" --skip-prelink \
   --local-module "refer:xnu=$XNU_DIR" \
   --local-module "soc:sm8750=$ROOT/unixnu-sm8750-26" 2>&1 | tee "$ROOT/build-$OS_VER.log"
 RC=${PIPESTATUS[0]}
