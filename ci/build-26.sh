@@ -185,7 +185,7 @@ cd "$ROOT/unixnu"
 CFG=$(find "$ROOT/unixnu/out" -name .config -print | head -1)
 echo "config = $CFG"
 if [ -n "$CFG" ]; then
-  perl -pi -e 's/^CONFIG_XNU_OWNER_(CACHE_MOUNT|CACHE_STARTUP|BOOT_MANIFEST|DATA_MOUNT|UNION_SYSTEMOS|CRYPTEX_FILES)=y/# CONFIG_XNU_OWNER_$1 is not set/; s/^CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"/CONFIG_XNU_CRYPTO_BOOTSTRAP="source"/' "$CFG"
+  perl -pi -e 's/^CONFIG_XNU_OWNER_(CACHE_MOUNT|CACHE_STARTUP|BOOT_MANIFEST|DATA_MOUNT|UNION_SYSTEMOS|CRYPTEX_FILES)=y/# CONFIG_XNU_OWNER_$1 is not set/' "$CFG"
   grep -n "XNU_OWNER" "$CFG" || true
 fi
 # 3.7/6 调试：让基线脚本自报链接参数（本轮临时）
