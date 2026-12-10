@@ -129,8 +129,14 @@ for old, new in subs:
 anchor = '  KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES ${XNU_EXTRA_LD_ARCHIVES:-}"'
 extra = '''  if [ "${XNU_STORAGE_CLASSES:-1}" = 1 ]; then
     STORAGE_CLASSES_ARCHIVE=$ROOT/build/storage-classes/libStorageClasses.a
+    if [ ! -f "$STORAGE_CLASSES_ARCHIVE" ]; then
+      SC_OBJS=$(ls "$ROOT"/build/storage-classes/*.o 2>/dev/null || true)
+      if [ -n "$SC_OBJS" ]; then
+        xcrun libtool -static -o "$STORAGE_CLASSES_ARCHIVE" $SC_OBJS
+      fi
+    fi
     test -f "$STORAGE_CLASSES_ARCHIVE"
-    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES -Wl,-force_load,$STORAGE_CLASSES_ARCHIVE"
+    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES $STORAGE_CLASSES_ARCHIVE"
     KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $STORAGE_CLASSES_ARCHIVE"
   fi
   if [ "${XNU_MIRO_BOOT_LOG:-0}" = 1 ]; then
