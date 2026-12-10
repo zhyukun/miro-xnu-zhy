@@ -105,6 +105,42 @@ say "3.5/6 用上游脚本替换设备仓库里的旧副本"
 cp -f "$ROOT/unixnu/scripts/build-xnu-4k-baseline.sh" \
       "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"
 
+# 上游那份只认识别家的归档名（sheng-ufs / sheng-platform-power），miro 这边叫
+# miro-ufs / miro-platform-power，另外还多一个 miro-boot-log 的 force_load。
+# 抄完立刻就地改，否则最终链接会缺 native_ufs_* 与 sheng_pmgr_run。
+say "3.6/6 把链接归档名改成 miro 的"
+ROOT="$ROOT" python3 - <<'PY'
+import os, pathlib
+root = pathlib.Path(os.environ['ROOT'])
+p = root / 'unixnu-miro/scripts/build-xnu-4k-baseline.sh'
+t = p.read_text()
+subs = [
+    ('UFS_ARCHIVE=$ROOT/build/sheng-ufs/libShengUfs.a',
+     'UFS_ARCHIVE=${XNU_NATIVE_UFS_ARCHIVE:-$ROOT/build/miro-ufs/libMiroUfs.a}'),
+    ('PMGR_ARCHIVE=$ROOT/build/sheng-platform-power/libShengPlatformPower.a',
+     'PMGR_ARCHIVE=$ROOT/build/miro-platform-power/libMiroPlatformPower.a'),
+    ('"$SHENG_PMGR" "$ROOT/build/sheng-platform-power/libShengPlatformPower.a"',
+     '"$SHENG_PMGR" "$ROOT/build/miro-platform-power/libMiroPlatformPower.a"'),
+]
+for old, new in subs:
+    if old not in t:
+        raise SystemExit('retarget anchor missing: ' + old[:60])
+    t = t.replace(old, new)
+anchor = '  KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES ${XNU_EXTRA_LD_ARCHIVES:-}"'
+extra = '''  if [ "${XNU_MIRO_BOOT_LOG:-0}" = 1 ]; then
+    MIRO_BOOT_LOG_ARCHIVE=$ROOT/build/miro-boot-log/libMiroBootLog.a
+    test -f "$MIRO_BOOT_LOG_ARCHIVE"
+    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES -Wl,-force_load,$MIRO_BOOT_LOG_ARCHIVE"
+    KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $MIRO_BOOT_LOG_ARCHIVE"
+  fi
+'''
+if anchor not in t:
+    raise SystemExit('boot-log anchor missing')
+t = t.replace(anchor, extra + anchor, 1)
+p.write_text(t)
+print('retargeted', p)
+PY
+
 # 构建脚本里钉死的 XNU_COMMIT 换成这次实际生成的提交号
 for f in "$ROOT/unixnu/scripts/build-xnu-4k-baseline.sh" \
          "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"; do
