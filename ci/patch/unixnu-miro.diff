@@ -305,7 +305,7 @@ index 864d664..1fb63e8 100755
  archive = out / ('lib' + identifier + '.a')
  archive.unlink(missing_ok=True)
 diff --git a/scripts/build-miro-platform-power.py b/scripts/build-miro-platform-power.py
-index f0a4996..041e81d 100755
+index f0a4996..16a3e37 100755
 --- a/scripts/build-miro-platform-power.py
 +++ b/scripts/build-miro-platform-power.py
 @@ -67,7 +67,8 @@ result = subprocess.run(command, cwd=record['directory'], capture_output=True, t
@@ -313,13 +313,13 @@ index f0a4996..041e81d 100755
      raise SystemExit(result.stderr[-4500:])
  raw = obj.read_bytes()
 -if struct.unpack_from('<4I', raw) != (0xfeedfacf, 0x100000c, 0, 1):
-+{m, c, s, k} = dict(zip('mcsk', struct.unpack_from('<4I', raw)))
++m, c, s, k = struct.unpack_from('<4I', raw)
 +if m != 0xfeedfacf or c != 0x100000c or k != 1 or (s & 0x00ffffff) not in (0, 2):
      raise SystemExit('PlatformPower requires ordinary ARM64 output')
  
  bindings = {
 diff --git a/scripts/build-storage-classes.py b/scripts/build-storage-classes.py
-index 956a053..b69d83c 100644
+index 956a053..fc01524 100644
 --- a/scripts/build-storage-classes.py
 +++ b/scripts/build-storage-classes.py
 @@ -81,7 +81,8 @@ if result.returncode:
@@ -327,7 +327,7 @@ index 956a053..b69d83c 100644
  
  data = destination.read_bytes()
 -if struct.unpack_from('<4I', data) != (0xfeedfacf, 0x100000c, 0, 1):
-+{m, c, s, k} = dict(zip('mcsk', struct.unpack_from('<4I', data)))
++m, c, s, k = struct.unpack_from('<4I', data)
 +if m != 0xfeedfacf or c != 0x100000c or k != 1 or (s & 0x00ffffff) not in (0, 2):
      raise SystemExit('IOBlockStorageDevice requires ordinary ARM64 output')
  offset = 32
