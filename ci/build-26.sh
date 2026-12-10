@@ -57,7 +57,9 @@ git -C "$ROOT/unixnu" apply -v "$KIT/patch/unixnu.diff"
 
 say "2/6 拉取 UniXNU-miro（含子模块）"
 fetch_at "$MIRO_REPO" "$ROOT/unixnu-miro" "$MIRO_SHA"
-git -C "$ROOT/unixnu-miro" submodule update --init --recursive --depth 1
+git -C "$ROOT/unixnu-miro" -c submodule.fetchJobs=1 submodule update --init --recursive --depth 1 ||
+  { sleep 15; git -C "$ROOT/unixnu-miro" -c submodule.fetchJobs=1 submodule update --init --recursive --depth 1; } ||
+  { sleep 30; git -C "$ROOT/unixnu-miro" -c submodule.fetchJobs=1 submodule update --init --recursive --depth 1; }
 git -C "$ROOT/unixnu-miro" apply -v "$KIT/patch/unixnu-miro.diff"
 
 say "3/6 ArmCpu 切到 platform-sleep-wake 并应用本地改动"
