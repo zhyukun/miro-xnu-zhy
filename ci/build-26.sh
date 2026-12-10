@@ -139,6 +139,19 @@ extra = '''  if [ "${XNU_STORAGE_CLASSES:-1}" = 1 ]; then
     KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES $STORAGE_CLASSES_ARCHIVE"
     KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $STORAGE_CLASSES_ARCHIVE"
   fi
+  if [ "${XNU_CRYPTO14_STUB:-1}" = 1 ]; then
+    STUB_DIR=$ROOT/build/crypto14-stub
+    mkdir -p "$STUB_DIR"
+    cat > "$STUB_DIR/crypto14_stub.c" <<'STUBEOF'
+typedef struct kmod_info kmod_info_t;
+kmod_info_t *source_corecrypto14_original(void) { return 0; }
+int source_corecrypto14_start_once(kmod_info_t *module, void *data) { (void)module; (void)data; return 5; }
+STUBEOF
+    xcrun --sdk iphoneos clang -target arm64e-apple-ios26.0 -O2 -c -o "$STUB_DIR/crypto14_stub.o" "$STUB_DIR/crypto14_stub.c"
+    xcrun libtool -static -o "$STUB_DIR/libCrypto14Stub.a" "$STUB_DIR/crypto14_stub.o"
+    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES $STUB_DIR/libCrypto14Stub.a"
+    KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $STUB_DIR/libCrypto14Stub.a"
+  fi
   if [ "${XNU_MIRO_BOOT_LOG:-0}" = 1 ]; then
     MIRO_BOOT_LOG_ARCHIVE=$ROOT/build/miro-boot-log/libMiroBootLog.a
     test -f "$MIRO_BOOT_LOG_ARCHIVE"
@@ -193,11 +206,6 @@ echo "config = $CFG"
 if [ -n "$CFG" ]; then
   perl -pi -e 's/^CONFIG_XNU_OWNER_(CACHE_MOUNT|CACHE_STARTUP|BOOT_MANIFEST|DATA_MOUNT|UNION_SYSTEMOS|CRYPTEX_FILES)=y/# CONFIG_XNU_OWNER_$1 is not set/' "$CFG"
   grep -n "XNU_OWNER" "$CFG" || true
-  # 26 的 prelinked 模式会让 OSKext.cpp 引用 _source_corecrypto14_{original,start_once}，
-  # 而 prng_random.o 在 prelinked 下不再定义它们（vermeer 记录里同样结论）。所以走 source，
-  # 但 NativeAES 依赖 prelink 闭包，必须同时关掉。
-  perl -pi -e 's/^CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"/CONFIG_XNU_CRYPTO_BOOTSTRAP="source"/' "$CFG"
-  perl -pi -e 's/^CONFIG_XNU_NATIVE_AES=.*$/CONFIG_XNU_NATIVE_AES=n/' "$CFG"
   grep -n "CRYPTO_BOOTSTRAP\|NATIVE_AES\|SOURCE_CORECRYPTO14" "$CFG" || true
 fi
 # 3.7/6 调试：让基线脚本自报链接参数（本轮临时）
