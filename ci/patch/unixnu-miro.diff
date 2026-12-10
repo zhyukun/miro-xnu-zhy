@@ -110,7 +110,7 @@ index d24a9f8..4a99031 100644
  03-owner-cache-bringup.patch
  04-ufs-console-log.patch
 diff --git a/scripts/build-xnu-4k-baseline.sh b/scripts/build-xnu-4k-baseline.sh
-index f165088..bd1d803 100755
+index f165088..3d79789 100755
 --- a/scripts/build-xnu-4k-baseline.sh
 +++ b/scripts/build-xnu-4k-baseline.sh
 @@ -9,13 +9,21 @@ XNU_TAG=${UNIXNU_XNU_TAG:-xnu-10063.141.1}
@@ -136,6 +136,15 @@ index f165088..bd1d803 100755
    echo 'error: unexpected XNU reference revision' >&2
    exit 1
  fi
+@@ -435,7 +443,7 @@ if sys.argv[2:4] == ['1', '1']:
+         raise SystemExit('Set XNU_OWNER_DATA_VOLUME_UUID to the actual observed scratch APFS volume UUID')
+     text = '#define XNU_OWNER_DATA_VOLUME_UUID "' + value + '"\n'
+ # The SystemOS cryptex volume of this image; the sheng value stays the default of the patch.
+-cache = '8846FE78-2910-4297-AF97-D59BB6F8FC16'
++cache = '7A23BAC7-E86D-4DF4-B181-E6D80F212AE5'
+ if len(sys.argv) > 5 and sys.argv[5]:
+     try:
+         cache = str(uuid.UUID(sys.argv[5])).upper()
 diff --git a/scripts/storage_abi_headers.py b/scripts/storage_abi_headers.py
 index deb8478..4691ead 100644
 --- a/scripts/storage_abi_headers.py

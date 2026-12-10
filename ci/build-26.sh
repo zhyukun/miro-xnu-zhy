@@ -96,6 +96,13 @@ if [ "$XNU_TREE_GOT" != "$XNU_TREE" ]; then
   echo "!! 源码树与本地不一致，仍继续，但补丁可能失败" >&2
 fi
 
+# 设备仓库里那份 build-xnu-4k-baseline.sh 是旧分支（硬写 arm64、没有 owner 头生成），
+# 而 tree 步骤是用设备仓库的 scripts/ 覆盖上游的，所以先把上游（较新、带 owner 头
+# 与 UNIXNU_XNU_ARCH）那份盖过去。
+say "3.5/6 用上游脚本替换设备仓库里的旧副本"
+cp -f "$ROOT/unixnu/scripts/build-xnu-4k-baseline.sh" \
+      "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"
+
 # 构建脚本里钉死的 XNU_COMMIT 换成这次实际生成的提交号
 for f in "$ROOT/unixnu/scripts/build-xnu-4k-baseline.sh" \
          "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"; do

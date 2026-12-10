@@ -86,10 +86,10 @@ index 08d9f68..82d96e8 100644
  WORK = ROOT / '.cache/libpthread-work'
  if WORK.exists() and subprocess.check_output(['git', '-C', WORK, 'rev-parse', 'HEAD'], text=True).strip() != REVISION:
 diff --git a/scripts/build-xnu-4k-baseline.sh b/scripts/build-xnu-4k-baseline.sh
-index 394299b..5b9d414 100755
+index 394299b..b5cbefa 100755
 --- a/scripts/build-xnu-4k-baseline.sh
 +++ b/scripts/build-xnu-4k-baseline.sh
-@@ -5,10 +5,15 @@ trap 'echo "build-xnu-4k-baseline.sh: line $LINENO: $BASH_COMMAND failed" >&2' E
+@@ -5,15 +5,20 @@ trap 'echo "build-xnu-4k-baseline.sh: line $LINENO: $BASH_COMMAND failed" >&2' E
  ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
  cd "$ROOT"
  # Source versions come from feeds.toml through the unixnu driver; the defaults are the qualified ones.
@@ -109,6 +109,31 @@ index 394299b..5b9d414 100755
  LIBPLATFORM_TAG=${UNIXNU_LIBPLATFORM_TAG:-libplatform-316.100.10}
  LIBDISPATCH_TAG=${UNIXNU_LIBDISPATCH_TAG:-libdispatch-1477.100.9}
  AVAILABILITY_TAG=${UNIXNU_AVAILABILITYVERSIONS_TAG:-AvailabilityVersions-141.1}
+ # The architecture and OS profiles select the kernel slice and the deployment target.
+-XNU_ARCH_STRING=${UNIXNU_XNU_ARCH:-arm64}
++XNU_ARCH_STRING=arm64e
+ IOS_VERSION=${UNIXNU_IOS_VERSION:-17.0}
+ # The OS profile names the userspace the kernel serves: ios (default) or macosx. Both build the same
+ # iOS-platform kernel with the same memory layout and link address; macosx defines XNU_TARGET_OS_OSX
+@@ -447,7 +452,7 @@ if sys.argv[2:4] == ['1', '1']:
+         raise SystemExit('Set XNU_OWNER_DATA_VOLUME_UUID to the actual observed scratch APFS volume UUID')
+     text = '#define XNU_OWNER_DATA_VOLUME_UUID "' + value + '"\n'
+ # The SystemOS cryptex volume of this image; the sheng value stays the default of the patch.
+-cache = '8846FE78-2910-4297-AF97-D59BB6F8FC16'
++cache = '7A23BAC7-E86D-4DF4-B181-E6D80F212AE5'
+ if len(sys.argv) > 5 and sys.argv[5]:
+     try:
+         cache = str(uuid.UUID(sys.argv[5])).upper()
+@@ -455,6 +460,9 @@ if len(sys.argv) > 5 and sys.argv[5]:
+         raise SystemExit('Set XNU_OWNER_CACHE_VOLUME_UUID to the SystemOS volume UUID of the signed policy')
+ text += '#define XNU_OWNER_CACHE_VOLUME_UUID "' + cache + '"\n'
+ # The OS root volume of the boot manifest comes from the OS profile ([root] os_volume_uuid).
++if not (len(sys.argv) > 6 and sys.argv[6]):
++    # ROOT default: the OS volume of ipados-26.5.2-23F84 ([root] os_volume_uuid)
++    import sys as _s; _s.argv[6] = '546DFF4A-4172-4026-9F1B-7FDAD45F3D2E'
+ if len(sys.argv) > 6 and sys.argv[6]:
+     try:
+         text += '#define XNU_OWNER_ROOT_VOLUME_UUID "' + str(uuid.UUID(sys.argv[6])).upper() + '"\n'
 diff --git a/scripts/linux/prepare-xnu.py b/scripts/linux/prepare-xnu.py
 index efef7a6..014eae1 100755
 --- a/scripts/linux/prepare-xnu.py
