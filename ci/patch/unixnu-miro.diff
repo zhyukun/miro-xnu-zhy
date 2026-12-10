@@ -58,6 +58,27 @@ index 63154ce..d1e5f41 100644
  &gic {
      /* Distributor + one 2 MiB redistributor region: 8 cores at a 0x40000 stride. */
      reg = <0x0 0x16000000 0x0 0x10000>, <0x0 0x16080000 0x0 0x200000>;
+diff --git a/package/BootFaultProbe.c b/package/BootFaultProbe.c
+index b7812a6..27b5cab 100644
+--- a/package/BootFaultProbe.c
++++ b/package/BootFaultProbe.c
+@@ -8,6 +8,7 @@
+ #include <kdp/kdp_dyld.h>
+ #include <string.h>
+ #include <vm/vm_map.h>
++#include <vm/vm_map_internal.h>
+ extern int proc_selfpid(void);
+ extern void proc_selfname(char *, int);
+ 
+@@ -135,7 +136,7 @@ void boot_progress_exit_reason(int pid,unsigned signal,char *out,unsigned long c
+  if(!capacity)return;
+  out[0]=0;
+  if(signal!=6 || pid!=proc_selfpid() || __atomic_exchange_n(&reason_busy,1,__ATOMIC_ACQUIRE))return;
+- vm_map_t map=current_map();
++ vm_map_t map=get_task_map(current_task());
+  vm_map_offset_t addr=0;uint64_t scanned=0;int best=0;
+  int thrown=0;
+  while(scanned<(160ull<<20) && (best<2 || !thrown)) {
 diff --git a/patches/xnu/06-crash-registers.patch b/patches/xnu/06-crash-registers.patch
 index 157012c..b8ae577 100644
 --- a/patches/xnu/06-crash-registers.patch
