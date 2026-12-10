@@ -378,10 +378,21 @@ index f165088..3d79789 100755
      try:
          cache = str(uuid.UUID(sys.argv[5])).upper()
 diff --git a/scripts/storage_abi_headers.py b/scripts/storage_abi_headers.py
-index deb8478..4691ead 100644
+index deb8478..ffcab93 100644
 --- a/scripts/storage_abi_headers.py
 +++ b/scripts/storage_abi_headers.py
-@@ -29,7 +29,8 @@ def stage(root, source=None, expected=PINNED_REVISION, sdk=None):
+@@ -20,7 +20,9 @@ from pathlib import Path
+ 
+ # The tag the qualified original kext and these headers both come from. audit-storage-interface.py records
+ # the same revision; feeds.toml pins it for the fetch.
+-PINNED_REVISION = 'e45fbe30a7879e0b16e26dddb78538f1b00e0bff'
++# iOS 26 profile (ipados-26.5.2-23F84) pins IOStorageFamily-337.100.1; the iOS 17-era
++# e45fbe30 headers describe a different class layout, so the pin travels with the profile.
++PINNED_REVISION = '7edb88fbae296fb7c8ce2f64e115e116e566d51c'
+ 
+ 
+ def stage(root, source=None, expected=PINNED_REVISION, sdk=None):
+@@ -29,7 +31,8 @@ def stage(root, source=None, expected=PINNED_REVISION, sdk=None):
      source = Path(source) if source is not None else root / 'refer/IOStorageFamily'
      if not source.is_dir():
          raise SystemExit(f'{source} missing: it is the IOStorageFamily source of feeds.toml, run "unixnu fetch"')
