@@ -118,7 +118,7 @@ EOF
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
-./unixnu defconfig miro
+./unixnu defconfig miro_defconfig -D "$ROOT/unixnu-miro" --os "${OS_VER}"
 echo "   clang: $(clang --version | head -1)"
 echo "   xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ')"
 cd "$ROOT/unixnu"
