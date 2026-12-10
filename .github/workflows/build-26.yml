@@ -1,0 +1,82 @@
+name: build-26
+
+# miro（Redmi K80 Pro / SM8750）iOS 26 内核：在 macOS 上用 Apple clang 编
+#
+# 为什么不用 Linux：xnu-12377 的 sys/ucred.h 用了 4 参数
+# __ptrauth(..., "authenticates-null-values")，kalloc_type 还要
+# __builtin_xnu_type_*，发行版 clang 18 两个都不认。
+#
+# 输入在 ci/：
+#   ci/build-26.sh                  编排：拉上游 → 打我们的补丁 → 编内核
+#   ci/patch/unixnu.diff            版本钉到 12377 + 载荷/启动镜像改动
+#   ci/patch/unixnu-miro.diff       board/defconfig/dts/series/06 号补丁
+#   ci/patch/unixnu-sm8750-26.diff  sm8750-smp 的 12377 版
+#   ci/patch/armcpu.diff            ArmCpu 平台睡眠挂钩
+#
+# 产物：mach.development.bcm2837（arm64e），塞进 A1 载荷即可上机。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ci/**'
+      - '.github/workflows/build-26.yml'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'runner 标签'
+        type: choice
+        options: [macos-15-intel, macos-15, macos-latest]
+        default: macos-15-intel
+      os_version:
+        description: 'OS profile（26 = ipados-26.5.2-23F84）'
+        type: string
+        default: '26'
+
+jobs:
+  kernel:
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 240
+    env:
+      OS_VER: ${{ github.event.inputs.os_version || '26' }}
+      RC_DARWIN_KERNEL_VERSION: '12377.121.6'
+      XNU_ARCH: arm64e
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 环境盘点
+        run: |
+          sw_vers
+          xcodebuild -version || true
+          clang --version
+          echo "cpu=$(sysctl -n hw.ncpu)  mem=$(( $(sysctl -n hw.memsize) / 1073741824 )) GiB"
+          df -h /
+          git --version
+
+      - name: 构建内核
+        run: bash ci/build-26.sh
+
+      - name: 产物搬到工作区
+        if: always()
+        run: |
+          mkdir -p out
+          cp -a "$HOME/k80pro/artifacts/." out/ 2>/dev/null || true
+          cp "$HOME/k80pro/build-${OS_VER}.log" out/ 2>/dev/null || true
+          ls -l out
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: miro-kernel-os${{ env.OS_VER }}
+          path: out/
+          if-no-files-found: warn
+
+      - name: 日志尾
+        if: always()
+        run: |
+          L="$HOME/k80pro/build-${OS_VER}.log"
+          if [ -f "$L" ]; then tail -n 150 "$L"; else echo "没有构建日志"; fi
