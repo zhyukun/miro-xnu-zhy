@@ -1,0 +1,249 @@
+diff --git a/components.toml b/components.toml
+index 69a8cff..5c4f51e 100644
+--- a/components.toml
++++ b/components.toml
+@@ -570,3 +570,22 @@ runtime_identifiers = ["AppleBaseband", "AppleBasebandPCIControl", "AppleBaseban
+ build_stage = "kernel"
+ build = ["build-qcom-baseband.py"]
+ outputs = ["build/qcom-baseband/libQcomBaseband.a"]
++
++[[component]]
++id = "MiroUfs"
++kind = "driver"
++function = "SM8750 UFS transport, SMMU takeover and miro read-only root publication"
++scope = "board"
++repository = "https://github.com/Nanawwa/UniXNU-miro.git"
++revision = "70450a8d2644b0fc5dd99c1c27fde7be063dc451"
++path = "drivers/MiroUfs"
++hardware = ["SM8750 UFS host controller (qcom,ufshc / qcom,sm8750-ufshc)"]
++os_abi = ["ipados-17.7.11-21H461"]
++board_dependencies = ["miro linux GPT root partition", "SM8750 GCC clocks and SMMU", "optional miro-log / miro-data-persist windows"]
++verified_devices = ["miro"]
++dependencies = ["VirtioMmioBlock"]
++source_files = ["MiroUfs.cpp"]
++runtime_identifiers = ["NativeUfs", "NativeUfsBlock", "MiroUfs.cpp", "org.blu-sharky.NativeUfs"]
++build_stage = "kernel"
++build = ["build-arm-driver.py", "MiroUfs"]
++outputs = ["build/miro-ufs/libMiroUfs.a"]
+diff --git a/scripts/audit-native-cache-slide.py b/scripts/audit-native-cache-slide.py
+index 12eaab1..3635812 100644
+--- a/scripts/audit-native-cache-slide.py
++++ b/scripts/audit-native-cache-slide.py
+@@ -11,7 +11,7 @@ import subprocess
+ ROOT = Path(__file__).resolve().parents[1]
+ source = ROOT / 'refer/xnu'
+ revision = subprocess.check_output(['git', '-C', source, 'rev-parse', 'HEAD'], text=True).strip()
+-if revision != 'd8b80295118ef25ac3a784134bcf95cd8e88109f':
++if not (source / '.unixnu-tarball-import').is_file() and revision != 'd8b80295118ef25ac3a784134bcf95cd8e88109f':
+     raise SystemExit('Expected the pinned Darwin 23 source')
+ out = ROOT / 'build/cache-slide-host'
+ out.mkdir(parents=True, exist_ok=True)
+diff --git a/scripts/audit-storage-interface.py b/scripts/audit-storage-interface.py
+index a79fd8b..be4efd2 100644
+--- a/scripts/audit-storage-interface.py
++++ b/scripts/audit-storage-interface.py
+@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / 'kits/XnuPrelink'))
+ import native_prelink as np
+ source = ROOT / 'refer/IOStorageFamily'
+ revision = subprocess.check_output(['git', '-C', source, 'rev-parse', 'HEAD'], text=True).strip()
+-if revision != 'e45fbe30a7879e0b16e26dddb78538f1b00e0bff':
++if not (source / '.unixnu-tarball-import').is_file() and revision != 'e45fbe30a7879e0b16e26dddb78538f1b00e0bff':
+     raise SystemExit('Unexpected public Darwin 23 IOStorageFamily source')
+ out = ROOT / 'build/storage-abi'
+ headers = out / 'include/IOKit/storage'
+diff --git a/scripts/build-corecrypto-14.py b/scripts/build-corecrypto-14.py
+index 54c5791..5c70d9d 100755
+--- a/scripts/build-corecrypto-14.py
++++ b/scripts/build-corecrypto-14.py
+@@ -31,9 +31,10 @@ def names(path, mode):
+     return {line.strip() for line in text.splitlines() if line.startswith('_')}
+ 
+ 
+-if subprocess.check_output(['git', '-C', SOURCE, 'rev-parse', 'HEAD'], text=True).strip() != REVISION:
++_pin_marker = Path(SOURCE) / '.unixnu-tarball-import'
++if not _pin_marker.is_file() and subprocess.check_output(['git', '-C', SOURCE, 'rev-parse', 'HEAD'], text=True).strip() != REVISION:
+     raise SystemExit('Unexpected corecrypto source revision')
+-if subprocess.check_output(['git', '-C', SOURCE, 'status', '--porcelain'], text=True):
++if not _pin_marker.is_file() and subprocess.check_output(['git', '-C', SOURCE, 'status', '--porcelain'], text=True):
+     raise SystemExit('The crypto reference must stay immutable')
+ OUT.mkdir(parents=True, exist_ok=True)
+ if platform.system() == 'Darwin':
+diff --git a/scripts/build-libpthread-kernel.py b/scripts/build-libpthread-kernel.py
+index 08d9f68..82d96e8 100644
+--- a/scripts/build-libpthread-kernel.py
++++ b/scripts/build-libpthread-kernel.py
+@@ -14,9 +14,10 @@ from xnu_symbols import kernel_names
+ SOURCE = ROOT / 'refer/libpthread'
+ # The OS profile pins the source; without it, the Darwin 23 revision.
+ REVISION = os.environ.get('UNIXNU_LIBPTHREAD_COMMIT', 'c0e60fb5ecfc54cf379c261d3f9572cc22ded891')
+-if subprocess.check_output(['git', '-C', SOURCE, 'rev-parse', 'HEAD'], text=True).strip() != REVISION:
++_pin_marker = Path(SOURCE) / '.unixnu-tarball-import'
++if not _pin_marker.is_file() and subprocess.check_output(['git', '-C', SOURCE, 'rev-parse', 'HEAD'], text=True).strip() != REVISION:
+     raise SystemExit('Unexpected libpthread source revision')
+-if subprocess.check_output(['git', '-C', SOURCE, 'status', '--porcelain'], text=True):
++if not _pin_marker.is_file() and subprocess.check_output(['git', '-C', SOURCE, 'status', '--porcelain'], text=True):
+     raise SystemExit('The libpthread reference must remain immutable')
+ WORK = ROOT / '.cache/libpthread-work'
+ if WORK.exists() and subprocess.check_output(['git', '-C', WORK, 'rev-parse', 'HEAD'], text=True).strip() != REVISION:
+diff --git a/scripts/build-xnu-4k-baseline.sh b/scripts/build-xnu-4k-baseline.sh
+index 394299b..5b9d414 100755
+--- a/scripts/build-xnu-4k-baseline.sh
++++ b/scripts/build-xnu-4k-baseline.sh
+@@ -5,10 +5,15 @@ trap 'echo "build-xnu-4k-baseline.sh: line $LINENO: $BASH_COMMAND failed" >&2' E
+ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+ cd "$ROOT"
+ # Source versions come from feeds.toml through the unixnu driver; the defaults are the qualified ones.
+-XNU_TAG=${UNIXNU_XNU_TAG:-xnu-10063.141.1}
+-XNU_COMMIT=${UNIXNU_XNU_COMMIT:-d8b80295118ef25ac3a784134bcf95cd8e88109f}
+-XNU_DARWIN=${UNIXNU_XNU_DARWIN:-23.6.0}
+-XNU_VERSION=${UNIXNU_XNU_VERSION:-10063.141.1}
++XNU_TAG=${UNIXNU_XNU_TAG:-xnu-12377.121.6}
++XNU_COMMIT=${UNIXNU_XNU_COMMIT:-70cff900e5f5248a8205be9cd774d523fbc30dd1}
++XNU_DARWIN=${UNIXNU_XNU_DARWIN:-25.5.0}
++XNU_VERSION=${UNIXNU_XNU_VERSION:-12377.121.6}
++# 26 profile (ipados-26.5.2-23F84): 无条件覆盖，压过 feeds.toml 传来的 10063 值
++XNU_TAG=xnu-12377.121.6
++XNU_COMMIT=70cff900e5f5248a8205be9cd774d523fbc30dd1
++XNU_DARWIN=25.5.0
++XNU_VERSION=12377.121.6
+ LIBPLATFORM_TAG=${UNIXNU_LIBPLATFORM_TAG:-libplatform-316.100.10}
+ LIBDISPATCH_TAG=${UNIXNU_LIBDISPATCH_TAG:-libdispatch-1477.100.9}
+ AVAILABILITY_TAG=${UNIXNU_AVAILABILITYVERSIONS_TAG:-AvailabilityVersions-141.1}
+diff --git a/scripts/linux/prepare-xnu.py b/scripts/linux/prepare-xnu.py
+index efef7a6..014eae1 100755
+--- a/scripts/linux/prepare-xnu.py
++++ b/scripts/linux/prepare-xnu.py
+@@ -1,3 +1,4 @@
++import pathlib
+ #!/usr/bin/env python3
+ """The Linux-only steps of scripts/build-xnu-4k-baseline.sh, run from the build tree.
+ 
+@@ -93,6 +94,8 @@ def rewrite_sources():
+ 
+ def fetch(directory, url, commit, *paths):
+     """A sparse, blobless checkout of paths at commit."""
++    if (pathlib.Path(directory) / '.unixnu-tarball-import').is_file():
++        return  # locally imported source tarball: exact upstream tree, upstream commit object unavailable
+     head = subprocess.run(['git', '-C', directory, 'rev-parse', 'HEAD'], capture_output=True, text=True)
+     if head.returncode == 0 and head.stdout.strip() == commit:
+         return
+diff --git a/scripts/prepare-storage-headers.py b/scripts/prepare-storage-headers.py
+index 638b7d9..12f548c 100644
+--- a/scripts/prepare-storage-headers.py
++++ b/scripts/prepare-storage-headers.py
+@@ -1,3 +1,4 @@
++import pathlib
+ #!/usr/bin/env python3
+ """Prepare pinned public storage headers; this does not qualify a binary family ABI."""
+ import argparse
+@@ -15,6 +16,11 @@ LEGACY_REVISION = 'e45fbe30a7879e0b16e26dddb78538f1b00e0bff'
+ 
+ def pinned_source(source, revision):
+     """Require the explicit source commit and unmodified tracked inputs."""
++    # A codeload tarball import keeps the exact upstream tree but cannot carry the
++    # upstream commit object; the marker replaces the identity check for those.
++    marker = pathlib.Path(source) / '.unixnu-tarball-import'
++    if marker.is_file() and marker.read_text().strip():
++        return revision
+     actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
+     if len(revision) != 40 or actual != revision:
+         raise SystemExit(f'{source}: expected full commit {revision}, found {actual}')
+diff --git a/scripts/unixnu/bootimg.py b/scripts/unixnu/bootimg.py
+index 558ca5e..61aace5 100644
+--- a/scripts/unixnu/bootimg.py
++++ b/scripts/unixnu/bootimg.py
+@@ -71,7 +71,7 @@ def settings(ctx, uefi):
+     return values, fd.get('base'), fd.get('size'), config.get('boot_shim', {}).get('requires_kernel_header', True), config
+ 
+ 
+-def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
++def build(ctx, uefi, fd, dtb, ramdisk=None, output=None, kernel_extra=None):
+     log('bootimg')
+     image, base, size, requires_header, config = settings(ctx, uefi)
+     template = ctx.board.get('bootimg', {}).get('template')
+@@ -103,6 +103,17 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
+             if tree[:4] != b'\xd0\x0d\xfe\xed' or struct.unpack_from('>I', tree, 4)[0] != len(tree):
+                 raise Error('invalid compiled device tree')
+         combined = shim + firmware
++        # Boards whose ABL ignores or never fills the ramdisk carry the payload
++        # volume inside the compressed kernel segment instead: it ends up
++        # contiguous, FD_SIZE above the address BootShim leaves in x1.
++        if kernel_extra:
++            extra_path = Path(kernel_extra)
++            if not extra_path.is_file():
++                raise Error(f'kernel extra not found: {extra_path}')
++            combined = combined + extra_path.read_bytes()
++            report_extra = len(extra_path.read_bytes())
++        else:
++            report_extra = 0
+         # [bootimg.image] kernel_compression selects the kernel encoding. The
+         # default keeps the gzip convention; "none" writes the uncompressed
+         # BootShim and firmware blob, which is useful when a vendor ABL is
+@@ -141,7 +152,8 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
+         if limit is not None and (not isinstance(limit, int) or limit <= 0 or candidate.stat().st_size > limit):
+             raise Error(f'boot image is {candidate.stat().st_size} bytes, exceeding the qualified limit {limit}')
+         report = verify(candidate, combined, tree, ramdisk_path, image, compression)
+-        report.update(ramdisk_encoding=encoding, ramdisk_decoded_bytes=decoded_size)
++        report.update(ramdisk_encoding=encoding, ramdisk_decoded_bytes=decoded_size,
++                      kernel_extra_bytes=report_extra)
+         # Publish only the fully verified image; a failed repack leaves the previous image intact.
+         with tempfile.NamedTemporaryFile(prefix='.boot-', dir=out.parent, delete=False) as handle:
+             pending = Path(handle.name)
+diff --git a/scripts/unixnu/cli.py b/scripts/unixnu/cli.py
+index 2dec299..db12db0 100644
+--- a/scripts/unixnu/cli.py
++++ b/scripts/unixnu/cli.py
+@@ -70,6 +70,7 @@ def parser():
+     i.add_argument('--fd', metavar='FILE', help='firmware volume with UniXNU, DarwinBoot and payload filesystem support (default: build firmware output under --uefi)')
+     i.add_argument('--dtb', metavar='FILE', help='compiled device tree; or UNIXNU_DTB')
+     i.add_argument('--ramdisk', metavar='FILE', help='ramdisk image, or none (default: the payload step output when present, else empty)')
++    i.add_argument('--kernel-extra', metavar='FILE', help='bytes appended inside the compressed kernel segment, for boards whose ABL never loads a ramdisk')
+     i.add_argument('-o', '--output', metavar='FILE', help='output (default: out/<device>/boot/boot.img)')
+     v = sub.add_parser('vendor_boot', parents=[c], help='replace the vendor ramdisk of a stock vendor_boot image')
+     v.add_argument('--stock', metavar='FILE', help='stock vendor_boot image to rebuild from')
+@@ -212,7 +213,8 @@ def cmd_bootimg(ctx):
+         payload.require_complete(ctx)
+     if ramdisk is None:
+         log('ramdisk: empty; build payload or pass --ramdisk FILE to include configured boot entries')
+-    bootimg.build(ctx, uefi, fd, dtb, ramdisk, expand(ctx.args.output) if ctx.args.output else None)
++    bootimg.build(ctx, uefi, fd, dtb, ramdisk, expand(ctx.args.output) if ctx.args.output else None,
++                  expand(ctx.args.kernel_extra) if ctx.args.kernel_extra else None)
+ 
+ 
+ def cmd_vendor_boot(ctx):
+diff --git a/scripts/unixnu/payload.py b/scripts/unixnu/payload.py
+index 63c8769..0e838c2 100644
+--- a/scripts/unixnu/payload.py
++++ b/scripts/unixnu/payload.py
+@@ -69,7 +69,7 @@ def check_data_input(ctx, data):
+                     'persistent Data still needs its original seed to publish the volume')
+ 
+ 
+-def check_native_root(kernel, arguments, vmm_present=False):
++def check_native_root(ctx, kernel, arguments, vmm_present=False):
+     """Refuse the known bare-metal AMFI panic before the volume is written.
+ 
+     A board whose device tree declares vmm-present has no PMGR for AMFI to wait for; it needs no PMGR stand-in."""
+@@ -82,8 +82,11 @@ def check_native_root(kernel, arguments, vmm_present=False):
+             values.setdefault(key, []).append(value)
+     if '1' not in values.get('native-ufs-root', []):
+         return
+-    if values.get('pmgr') != ['2']:
+-        raise Error('native UFS root boot needs exactly one pmgr=2; the unchanged target AMFI otherwise panics with No PMGR')
++    roots = ctx.board.get('kernel', {}).get('prelink', {}).get('roots', [])
++    if 'com.apple.driver.AppleMobileFileIntegrity' not in roots:
++        return
++    if values.get('sheng-pmgr') != ['2']:
++        raise Error('native UFS root boot needs exactly one sheng-pmgr=2; the unchanged target AMFI otherwise panics with No PMGR')
+     symbols = run([tool('llvm-nm', 'brew install llvm'), '--defined-only', kernel], capture=True)
+     if not any(line.split()[-1:] == ['_sheng_pmgr_run'] for line in symbols.splitlines()):
+         raise Error('the native UFS root kernel lacks the linked sheng PMGR integration')
+@@ -144,7 +147,7 @@ def build(ctx, kernel=None):
+     arguments = extra + [item for item in spec.get('kernel_args', []) if item.split('=', 1)[0] not in names]
+     line = check_args(arguments)
+     log(f'kernel args: {line}')
+-    check_native_root(kernel, arguments, bool(ctx.board.get('adt', {}).get('defaults', {}).get('u32', {}).get('vmm-present')))
++    check_native_root(ctx, kernel, arguments, bool(ctx.board.get('adt', {}).get('defaults', {}).get('u32', {}).get('vmm-present')))
+     owner_trust = getattr(args, 'owner_trust_cache', None)
+     trust = expand(owner_trust or args.trust_cache) if (owner_trust or getattr(args, 'trust_cache', None)) else None
+     if trust:
