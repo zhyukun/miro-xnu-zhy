@@ -338,7 +338,7 @@ index 864d664..1fb63e8 100755
  archive = out / ('lib' + identifier + '.a')
  archive.unlink(missing_ok=True)
 diff --git a/scripts/build-miro-platform-power.py b/scripts/build-miro-platform-power.py
-index f0a4996..72abdcd 100755
+index f0a4996..7d5d809 100755
 --- a/scripts/build-miro-platform-power.py
 +++ b/scripts/build-miro-platform-power.py
 @@ -57,7 +57,7 @@ while index < len(arguments):
@@ -360,6 +360,32 @@ index f0a4996..72abdcd 100755
      raise SystemExit('PlatformPower requires ordinary ARM64 output')
  
  bindings = {
+@@ -83,7 +84,10 @@ bindings = {
+ asm = OUT / 'original-bindings.S'
+ asm.write_text(''.join(f'.globl {name}\n.set {name}, {va:#x}\n' for name, va in bindings.items()))
+ bindings_obj = OUT / 'original-bindings.o'
+-subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-c', str(asm), '-o', str(bindings_obj)], check=True)
++# 绑定对象必须和主对象同架构同平台，否则 ar 会把归档做成 fat，链接按 arm64e 取切片时
++# 这份绝对地址符号就被跳过，最终链接照旧报 ApplePMGR 未定义。
++triple = f"{os.environ.get('UNIXNU_XNU_ARCH', 'arm64e')}-apple-ios{os.environ.get('UNIXNU_IOS_VERSION', '26.0')}"
++subprocess.run(['xcrun', 'clang', '-target', triple, '-c', str(asm), '-o', str(bindings_obj)], check=True)
+ 
+ 
+ # sheng removes the mod_init functor section and globalizes the static initializer with objcopy;
+diff --git a/scripts/build-miro-ram-block.py b/scripts/build-miro-ram-block.py
+index 3d7a0c3..7b0f1c9 100755
+--- a/scripts/build-miro-ram-block.py
++++ b/scripts/build-miro-ram-block.py
+@@ -39,7 +39,8 @@ extern "C" int native_verified_block_manifest_sha384(int, const char *, unsigned
+ }
+ """)
+ stub_obj = OUT / 'manifest-stub.o'
+-compiler = ['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-c', str(stub_source), '-o', str(stub_obj)]
++triple = f"{os.environ.get('UNIXNU_XNU_ARCH', 'arm64e')}-apple-ios{os.environ.get('UNIXNU_IOS_VERSION', '26.0')}"
++compiler = ['xcrun', 'clang', '-target', triple, '-c', str(stub_source), '-o', str(stub_obj)]
+ result = subprocess.run(compiler, capture_output=True, text=True)
+ if result.returncode:
+     raise SystemExit(result.stderr[-2000:])
 diff --git a/scripts/build-storage-classes.py b/scripts/build-storage-classes.py
 index 956a053..fc01524 100644
 --- a/scripts/build-storage-classes.py
@@ -383,6 +409,20 @@ index 956a053..fc01524 100644
      raise SystemExit(f'Unexpected IOBlockStorageDevice deployment: {deployment}')
  
  archive = out / 'libStorageClasses.a'
+diff --git a/scripts/build-storage-kext-bindings.py b/scripts/build-storage-kext-bindings.py
+index d62de7e..7b1322f 100644
+--- a/scripts/build-storage-kext-bindings.py
++++ b/scripts/build-storage-kext-bindings.py
+@@ -374,7 +374,8 @@ def main():
+     assembly = directory / 'original-bindings.S'
+     assembly.write_text(''.join(f'.globl {name}\n.set {name}, {address:#x}\n'
+                                 for name, address in sorted(bound.items())))
+-    result = subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-Werror',
++    triple = f"{os.environ.get('UNIXNU_XNU_ARCH', 'arm64e')}-apple-ios{os.environ.get('UNIXNU_IOS_VERSION', '26.0')}"
++    result = subprocess.run(['xcrun', 'clang', '-target', triple, '-Werror',
+                              '-Wno-incompatible-sysroot', '-c', assembly, '-o',
+                              directory / 'original-bindings.o'], capture_output=True, text=True)
+     if result.returncode:
 diff --git a/scripts/build-xnu-4k-baseline.sh b/scripts/build-xnu-4k-baseline.sh
 index f165088..3d79789 100755
 --- a/scripts/build-xnu-4k-baseline.sh
