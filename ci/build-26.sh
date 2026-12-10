@@ -135,5 +135,8 @@ say "收集产物"
 mkdir -p "$ROOT/artifacts"
 find "$ROOT/unixnu/out" -type f \( -name 'mach.*' -o -name 'kernel.macho*' \) -size +1M \
   -exec cp -v {} "$ROOT/artifacts/" \; || true
+# 完整构建日志（GitHub 会把超长步骤输出掐掉，只有这份是全的）
+find "$ROOT/unixnu/out" -type f -name '*.log' \
+  -exec sh -c 'cp -v "$1" "$2/$(basename $(dirname $(dirname "$1")))-$(basename "$1")"' _ {} "$ROOT/artifacts" \; || true
 ls -l "$ROOT/artifacts" || true
 exit "$RC"
