@@ -173,6 +173,50 @@ index 638b7d9..12f548c 100644
      actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
      if len(revision) != 40 or actual != revision:
          raise SystemExit(f'{source}: expected full commit {revision}, found {actual}')
+diff --git a/scripts/prepare-xnu-source.py b/scripts/prepare-xnu-source.py
+index 93a0341..4245485 100755
+--- a/scripts/prepare-xnu-source.py
++++ b/scripts/prepare-xnu-source.py
+@@ -89,6 +89,22 @@ def directory_entries(cache, directory, tag):
+     return entries
+ 
+ 
++def from_archive(relative, tag):
++    """Read one header out of the Apple codeload tarball when raw.githubusercontent closes the door."""
++    archive = CACHE.parent / f'xnu-public-headers-{tag}.tar.gz'
++    if not archive.exists():
++        data = fetch(f'https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/refs/tags/'
++                     f'{urllib.parse.quote(tag, safe="")}')
++        archive.parent.mkdir(parents=True, exist_ok=True)
++        archive.write_bytes(data)
++    wanted = '/' + relative
++    with tarfile.open(archive, 'r:gz') as source:
++        for member in source:
++            if member.isfile() and member.name.endswith(wanted):
++                return source.extractfile(member).read()
++    raise ValueError(f'{relative} is not in the Apple {tag} archive')
++
++
+ def restore(entry, destination=DESTINATION, tag=TAG):
+     if entry['type'] != 'file' or not entry['name'].endswith('.h'):
+         return None
+@@ -96,7 +112,15 @@ def restore(entry, destination=DESTINATION, tag=TAG):
+     target = destination / name
+     if target.exists():
+         return None
+-    data = fetch(entry['download_url'])
++    try:
++        data = fetch(entry['download_url'])
++    except urllib.error.HTTPError as error:
++        # raw.githubusercontent rate-limits the hosted runners; the same bytes are in the tagged tarball.
++        if error.code not in (403, 429):
++            raise
++        print(f'raw limited - reading {entry["name"]} from the Apple {tag} archive', flush=True)
++        relative = entry['download_url'].split(f'/{tag}/', 1)[-1]
++        data = from_archive(relative, tag)
+     digest = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+     if digest != entry['sha']:
+         raise ValueError(f'Git blob hash mismatch: {entry["name"]}')
 diff --git a/scripts/unixnu/bootimg.py b/scripts/unixnu/bootimg.py
 index 558ca5e..61aace5 100644
 --- a/scripts/unixnu/bootimg.py
