@@ -305,9 +305,18 @@ index 864d664..1fb63e8 100755
  archive = out / ('lib' + identifier + '.a')
  archive.unlink(missing_ok=True)
 diff --git a/scripts/build-miro-platform-power.py b/scripts/build-miro-platform-power.py
-index f0a4996..16a3e37 100755
+index f0a4996..72abdcd 100755
 --- a/scripts/build-miro-platform-power.py
 +++ b/scripts/build-miro-platform-power.py
+@@ -57,7 +57,7 @@ while index < len(arguments):
+     elif not value.startswith('-W'):
+         command.append(value)
+     index += 1
+-command += ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-c99-designator',
++command += ['-Wall', '-Wextra', '-Werror', '-Wno-unknown-warning-option', '-Wno-unused-parameter', '-Wno-c99-designator',
+             '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',
+             '-Wno-unnecessary-virtual-specifier', '-I', str(OUT), '-I', str(ROOT / '.cache/xnu-work/osfmk')]
+ env = dict(os.environ)
 @@ -67,7 +67,8 @@ result = subprocess.run(command, cwd=record['directory'], capture_output=True, t
  if result.returncode:
      raise SystemExit(result.stderr[-4500:])
