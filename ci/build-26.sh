@@ -118,7 +118,7 @@ subs = [
     ('UFS_ARCHIVE=$ROOT/build/sheng-ufs/libShengUfs.a',
      'UFS_ARCHIVE=${XNU_NATIVE_UFS_ARCHIVE:-$ROOT/build/miro-ufs/libMiroUfs.a}'),
     ('PMGR_ARCHIVE=$ROOT/build/sheng-platform-power/libShengPlatformPower.a',
-     'PMGR_ARCHIVE=$ROOT/build/miro-platform-power/libMiroPlatformPower.a'),
+     'PMGR_ARCHIVE=${XNU_PMGR_ARCHIVE:-$ROOT/build/miro-platform-power/libMiroPlatformPower.a}'),
     ('"$SHENG_PMGR" "$ROOT/build/sheng-platform-power/libShengPlatformPower.a"',
      '"$SHENG_PMGR" "$ROOT/build/miro-platform-power/libMiroPlatformPower.a"'),
 ]
@@ -139,18 +139,9 @@ extra = '''  if [ "${XNU_STORAGE_CLASSES:-1}" = 1 ]; then
     KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES $STORAGE_CLASSES_ARCHIVE"
     KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $STORAGE_CLASSES_ARCHIVE"
   fi
-  if [ "${XNU_CRYPTO14_STUB:-1}" = 1 ]; then
-    STUB_DIR=$ROOT/build/crypto14-stub
-    mkdir -p "$STUB_DIR"
-    cat > "$STUB_DIR/crypto14_stub.c" <<'STUBEOF'
-typedef struct kmod_info kmod_info_t;
-kmod_info_t *source_corecrypto14_original(void) { return 0; }
-int source_corecrypto14_start_once(kmod_info_t *module, void *data) { (void)module; (void)data; return 5; }
-STUBEOF
-    xcrun --sdk iphoneos clang -target arm64e-apple-ios26.0 -O2 -c -o "$STUB_DIR/crypto14_stub.o" "$STUB_DIR/crypto14_stub.c"
-    xcrun libtool -static -o "$STUB_DIR/libCrypto14Stub.a" "$STUB_DIR/crypto14_stub.o"
-    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES $STUB_DIR/libCrypto14Stub.a"
-    KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $STUB_DIR/libCrypto14Stub.a"
+  if [ -n "${XNU_MIRO_STUB_ARCHIVE:-}" ]; then
+    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES $XNU_MIRO_STUB_ARCHIVE"
+    KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $XNU_MIRO_STUB_ARCHIVE"
   fi
   if [ "${XNU_MIRO_BOOT_LOG:-0}" = 1 ]; then
     MIRO_BOOT_LOG_ARCHIVE=$ROOT/build/miro-boot-log/libMiroBootLog.a
@@ -208,6 +199,27 @@ if [ -n "$CFG" ]; then
   grep -n "XNU_OWNER" "$CFG" || true
   grep -n "CRYPTO_BOOTSTRAP\|NATIVE_AES\|SOURCE_CORECRYPTO14" "$CFG" || true
 fi
+# 3.65/6 桩归档：把 26 上只剩“绝对地址绑定/历史符号”的几处补成可链接的桩。
+# 这些符号本来在 17 上靠 prelink 闭包，26 上会造成 ld 的 writeAtoms 地址冲突断言。
+say "3.65/6 生成桩归档"
+STUB_DIR="$ROOT/build/miro-stubs"
+mkdir -p "$STUB_DIR"
+cat > "$STUB_DIR/miro_stubs.c" <<'STUBEOF'
+typedef struct kmod_info kmod_info_t;
+typedef struct OSMetaClass OSMetaClass;
+kmod_info_t *source_corecrypto14_original(void) { return 0; }
+int source_corecrypto14_start_once(kmod_info_t *module, void *data) { (void)module; (void)data; return 5; }
+int sheng_pmgr_run(void) { return 0; }
+void *sheng_original_pmgr_nub_create(void) { return 0; }
+int sheng_original_pmgr_nub_read(void *a, void *b, void *c, void *d) { (void)a; (void)b; (void)c; (void)d; return -1; }
+int sheng_original_pmgr_nub_write(void *a, void *b, void *c, void *d) { (void)a; (void)b; (void)c; (void)d; return -1; }
+STUBEOF
+xcrun --sdk iphoneos clang -target arm64e-apple-ios26.0 -O2 -c -o "$STUB_DIR/miro_stubs.o" "$STUB_DIR/miro_stubs.c"
+xcrun libtool -static -o "$STUB_DIR/libMiroStubs.a" "$STUB_DIR/miro_stubs.o"
+export XNU_MIRO_STUB_ARCHIVE="$STUB_DIR/libMiroStubs.a"
+export XNU_PMGR_ARCHIVE="$STUB_DIR/libMiroStubs.a"
+ls -l "$STUB_DIR/libMiroStubs.a"
+
 # 3.7/6 调试：让基线脚本自报链接参数（本轮临时）
 perl -0pi -e 's/^(#!\/bin\/bash\n)/$1set -x\n/' "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"
 grep -n "^set -x" "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh" || true
