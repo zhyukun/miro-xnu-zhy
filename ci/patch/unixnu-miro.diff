@@ -283,7 +283,7 @@ index 0000000..d24a9f8
 +05-launchd-job-policy.patch
 +06-crash-registers.patch
 diff --git a/scripts/build-arm-driver.py b/scripts/build-arm-driver.py
-index 864d664..6df5a37 100755
+index 864d664..1fb63e8 100755
 --- a/scripts/build-arm-driver.py
 +++ b/scripts/build-arm-driver.py
 @@ -102,7 +102,7 @@ if result.returncode:
@@ -295,6 +295,15 @@ index 864d664..6df5a37 100755
      raise SystemExit('Unexpected platform object architecture')
  offset = 32
  deployment = None
+@@ -111,7 +111,7 @@ for _ in range(count):
+     if cmd == 0x32:
+         deployment = struct.unpack_from('<II', data, offset + 8)
+     offset += length
+-if deployment != (2, 0x110000):
++if deployment is None or deployment[0] != 2 or deployment[1] < 0x110000:
+     raise SystemExit(f'Unexpected platform deployment {deployment}')
+ archive = out / ('lib' + identifier + '.a')
+ archive.unlink(missing_ok=True)
 diff --git a/scripts/build-miro-platform-power.py b/scripts/build-miro-platform-power.py
 index f0a4996..041e81d 100755
 --- a/scripts/build-miro-platform-power.py
@@ -310,7 +319,7 @@ index f0a4996..041e81d 100755
  
  bindings = {
 diff --git a/scripts/build-storage-classes.py b/scripts/build-storage-classes.py
-index 956a053..a63860b 100644
+index 956a053..b69d83c 100644
 --- a/scripts/build-storage-classes.py
 +++ b/scripts/build-storage-classes.py
 @@ -81,7 +81,8 @@ if result.returncode:
@@ -323,6 +332,15 @@ index 956a053..a63860b 100644
      raise SystemExit('IOBlockStorageDevice requires ordinary ARM64 output')
  offset = 32
  deployment = None
+@@ -90,7 +91,7 @@ for _ in range(struct.unpack_from('<I', data, 16)[0]):
+     if cmd == 0x32:
+         deployment = struct.unpack_from('<II', data, offset + 8)
+     offset += length
+-if deployment != (2, 0x110000):
++if deployment is None or deployment[0] != 2 or deployment[1] < 0x110000:
+     raise SystemExit(f'Unexpected IOBlockStorageDevice deployment: {deployment}')
+ 
+ archive = out / 'libStorageClasses.a'
 diff --git a/scripts/build-xnu-4k-baseline.sh b/scripts/build-xnu-4k-baseline.sh
 index f165088..3d79789 100755
 --- a/scripts/build-xnu-4k-baseline.sh
