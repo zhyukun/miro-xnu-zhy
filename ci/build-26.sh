@@ -1,0 +1,137 @@
+#!/bin/bash
+# ============================================================================
+# UniXNU / miro (Redmi K80 Pro, SM8750) — iOS 26 内核构建（macOS 上跑）
+#
+# 为什么在 macOS 上编：
+#   xnu-12377 的头文件用 4 参数 __ptrauth(..., "authenticates-null-values")，
+#   kalloc_type 还要 __builtin_xnu_type_*；这两个都是 Apple clang 原生内建。
+#   Linux 上发行版 clang 18 直接报错，要从源码编一份打过补丁的 LLVM。
+#
+# 这个脚本做的事：把上游仓库按钉死的提交拉下来 → 打上我们这一夜的改动 →
+# 用 xnu-12377.121.6 编出 arm64e 内核。
+#
+# 用法：  bash ci/build-26.sh
+# 变量：  ROOT=~/k80pro  OS_VER=26  JOBS=$(sysctl -n hw.ncpu)
+# ============================================================================
+set -euo pipefail
+
+KIT="$(cd "$(dirname "$0")" && pwd)"
+ROOT="${ROOT:-$HOME/k80pro}"
+OS_VER="${OS_VER:-26}"
+JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
+
+UNIXNU_REPO="https://github.com/UniXNU/UniXNU"
+UNIXNU_SHA="8542980d02b4d2cc5c32ee3542de1760b2562aac"
+MIRO_REPO="https://github.com/Nanawwa/UniXNU-miro"
+MIRO_SHA="70450a8d2644b0fc5dd99c1c27fde7be063dc451"
+SM_REPO="https://github.com/IssacL04/UniXNU-sm8750-common"
+SM_SHA="feaa135df4763e3c19a155402e6b17b124a12e13"
+ARMCPU_SHA="5f3702697ed80fd2e98594de1af7e32b4b77b08b"
+
+XNU_TAG="xnu-12377.121.6"
+XNU_TREE="cbd19565e6dc00a2a603abf40673ed27fc1c8f2c"
+XNU_LOCAL_SHA="70cff900e5f5248a8205be9cd774d523fbc30dd1"
+
+say() { printf '\n=== %s\n' "$*"; }
+
+fetch_at() { # repo dir sha
+  local repo="$1" dir="$2" sha="$3"
+  if [ -d "$dir/.git" ]; then
+    git -C "$dir" fetch --depth 1 origin "$sha" || true
+    git -C "$dir" checkout -q FETCH_HEAD 2>/dev/null || git -C "$dir" checkout -q "$sha"
+  else
+    git init -q "$dir"
+    git -C "$dir" remote add origin "$repo"
+    git -C "$dir" fetch --depth 1 origin "$sha"
+    git -C "$dir" checkout -q FETCH_HEAD
+  fi
+  echo "   $dir @ $(git -C "$dir" rev-parse --short HEAD)"
+}
+
+mkdir -p "$ROOT"
+
+# ---------------------------------------------------------------- 1. 上游树
+say "1/6 拉取 UniXNU"
+fetch_at "$UNIXNU_REPO" "$ROOT/unixnu" "$UNIXNU_SHA"
+git -C "$ROOT/unixnu" apply -v "$KIT/patch/unixnu.diff"
+
+say "2/6 拉取 UniXNU-miro（含子模块）"
+fetch_at "$MIRO_REPO" "$ROOT/unixnu-miro" "$MIRO_SHA"
+git -C "$ROOT/unixnu-miro" submodule update --init --recursive --depth 1
+git -C "$ROOT/unixnu-miro" apply -v "$KIT/patch/unixnu-miro.diff"
+
+say "3/6 ArmCpu 切到 platform-sleep-wake 并应用本地改动"
+git -C "$ROOT/unixnu-miro/drivers/ArmCpu" fetch --depth 1 origin "$ARMCPU_SHA"
+git -C "$ROOT/unixnu-miro/drivers/ArmCpu" checkout -q FETCH_HEAD
+git -C "$ROOT/unixnu-miro/drivers/ArmCpu" apply -v "$KIT/patch/armcpu.diff"
+
+say "4/6 拉取 UniXNU-sm8750-common 作为 soc 模块"
+fetch_at "$SM_REPO" "$ROOT/unixnu-sm8750-26" "$SM_SHA"
+git -C "$ROOT/unixnu-sm8750-26" apply -v "$KIT/patch/unixnu-sm8750-26.diff"
+
+# ---------------------------------------------------------------- 2. xnu 源码
+say "5/6 准备 $XNU_TAG"
+if [ ! -d "$ROOT/feeds/$XNU_TAG" ]; then
+  mkdir -p "$ROOT/feeds"
+  curl -fL --retry 4 -o "$ROOT/feeds/xnu.tgz" \
+    "https://codeload.github.com/apple-oss-distributions/xnu/tar.gz/refs/tags/$XNU_TAG"
+  mkdir -p "$ROOT/feeds/$XNU_TAG"
+  tar -xzf "$ROOT/feeds/xnu.tgz" -C "$ROOT/feeds/$XNU_TAG" --strip-components=1
+  (
+    cd "$ROOT/feeds/$XNU_TAG"
+    git init -q
+    git add -A
+    GIT_AUTHOR_NAME=zhyukun  GIT_AUTHOR_EMAIL=zhyukun@local  GIT_AUTHOR_DATE="@1796912563 +0000" \
+    GIT_COMMITTER_NAME=zhyukun GIT_COMMITTER_EMAIL=zhyukun@local GIT_COMMITTER_DATE="@1796912563 +0000" \
+      git commit -q -m "$XNU_TAG pristine (apple-oss-distributions tarball)"
+    git tag "$XNU_TAG"
+  )
+fi
+XNU_DIR="$ROOT/feeds/$XNU_TAG"
+XNU_HEAD="$(git -C "$XNU_DIR" rev-parse HEAD)"
+XNU_TREE_GOT="$(git -C "$XNU_DIR" rev-parse HEAD^{tree})"
+echo "   HEAD=$XNU_HEAD"
+echo "   tree=$XNU_TREE_GOT (期望 $XNU_TREE)"
+if [ "$XNU_TREE_GOT" != "$XNU_TREE" ]; then
+  echo "!! 源码树与本地不一致，仍继续，但补丁可能失败" >&2
+fi
+
+# 构建脚本里钉死的 XNU_COMMIT 换成这次实际生成的提交号
+for f in "$ROOT/unixnu/scripts/build-xnu-4k-baseline.sh" \
+         "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"; do
+  [ -f "$f" ] && perl -pi -e "s/$XNU_LOCAL_SHA/$XNU_HEAD/g" "$f"
+done
+
+# local.toml：只覆盖我们自己携带的两棵树，其余按 profile 的 pin 去取
+cat > "$ROOT/unixnu-miro/local.toml" <<EOF
+[[source]]
+name = "sm8750"
+kind = "soc"
+local = "$ROOT/unixnu-sm8750-26"
+
+[[source]]
+name = "xnu"
+kind = "refer"
+local = "$XNU_DIR"
+EOF
+
+# ---------------------------------------------------------------- 3. 构建
+say "6/6 构建内核（$OS_VER，-j$JOBS）"
+echo "   clang: $(clang --version | head -1)"
+echo "   xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ')"
+cd "$ROOT/unixnu"
+set +e
+./unixnu build kernel --os "$OS_VER" -D "$ROOT/unixnu-miro" -j "$JOBS" \
+  --local-module "refer:xnu=$XNU_DIR" \
+  --local-module "soc:sm8750=$ROOT/unixnu-sm8750-26" 2>&1 | tee "$ROOT/build-$OS_VER.log"
+RC=${PIPESTATUS[0]}
+set -e
+echo "exit=$RC"
+
+# ---------------------------------------------------------------- 4. 收产物
+say "收集产物"
+mkdir -p "$ROOT/artifacts"
+find "$ROOT/unixnu/out" -type f \( -name 'mach.*' -o -name 'kernel.macho*' \) -size +1M \
+  -exec cp -v {} "$ROOT/artifacts/" \; || true
+ls -l "$ROOT/artifacts" || true
+exit "$RC"
