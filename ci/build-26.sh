@@ -193,6 +193,12 @@ echo "config = $CFG"
 if [ -n "$CFG" ]; then
   perl -pi -e 's/^CONFIG_XNU_OWNER_(CACHE_MOUNT|CACHE_STARTUP|BOOT_MANIFEST|DATA_MOUNT|UNION_SYSTEMOS|CRYPTEX_FILES)=y/# CONFIG_XNU_OWNER_$1 is not set/' "$CFG"
   grep -n "XNU_OWNER" "$CFG" || true
+  # 26 的 prelinked 模式会让 OSKext.cpp 引用 _source_corecrypto14_{original,start_once}，
+  # 而 prng_random.o 在 prelinked 下不再定义它们（vermeer 记录里同样结论）。所以走 source，
+  # 但 NativeAES 依赖 prelink 闭包，必须同时关掉。
+  perl -pi -e 's/^CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"/CONFIG_XNU_CRYPTO_BOOTSTRAP="source"/' "$CFG"
+  perl -pi -e 's/^CONFIG_XNU_NATIVE_AES=.*$/CONFIG_XNU_NATIVE_AES=n/' "$CFG"
+  grep -n "CRYPTO_BOOTSTRAP\|NATIVE_AES\|SOURCE_CORECRYPTO14" "$CFG" || true
 fi
 # 3.7/6 调试：让基线脚本自报链接参数（本轮临时）
 perl -0pi -e 's/^(#!\/bin\/bash\n)/$1set -x\n/' "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"
