@@ -99,8 +99,15 @@ fi
 # 构建脚本里钉死的 XNU_COMMIT 换成这次实际生成的提交号
 for f in "$ROOT/unixnu/scripts/build-xnu-4k-baseline.sh" \
          "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"; do
-  [ -f "$f" ] && perl -pi -e "s/$XNU_LOCAL_SHA/$XNU_HEAD/g" "$f"
+  [ -f "$f" ] && perl -pi -e "s/$XNU_LOCAL_SHA/$XNU_HEAD/g; s/\\\$\{UNIXNU_XNU_ARCH:-arm64\}/\${UNIXNU_XNU_ARCH:-arm64e}/" "$f"
 done
+
+# iOS 26 的内核是 arm64e：pauth 指令要用上，否则 osfmk/kern/debug.c 报
+# "this target does not support pointer authentication"。
+export UNIXNU_XNU_ARCH=arm64e
+# owner 启动清单要的卷 UUID（取自 ipados-26.5.2-23F84 的 [root]）
+export XNU_OWNER_ROOT_VOLUME_UUID="546DFF4A-4172-4026-9F1B-7FDAD45F3D2E"
+export XNU_OWNER_CACHE_VOLUME_UUID="7A23BAC7-E86D-4DF4-B181-E6D80F212AE5"
 
 # local.toml：只覆盖我们自己携带的两棵树，其余按 profile 的 pin 去取
 cat > "$ROOT/unixnu-miro/local.toml" <<EOF
@@ -119,6 +126,7 @@ EOF
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
 ./unixnu defconfig miro_defconfig -D "$ROOT/unixnu-miro" --os "${OS_VER}"
+./unixnu status --os "${OS_VER}" --json 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); b=d['board']; print('arch =', b.get('arch')); print('root =', b.get('root'))" || true
 echo "   clang: $(clang --version | head -1)"
 echo "   xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ')"
 cd "$ROOT/unixnu"
