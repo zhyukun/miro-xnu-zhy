@@ -1,8 +1,20 @@
 diff --git a/board.toml b/board.toml
-index a253b5a..0dae939 100644
+index a253b5a..0f5ac45 100644
 --- a/board.toml
 +++ b/board.toml
-@@ -158,9 +158,12 @@ timeout = 30
+@@ -58,7 +58,10 @@ archives = [
+   "component:MiroUfs",
+   "component:RamBlock",
+ "build-miro-platform-power.py",
+-  "build-storage-kext-bindings.py --component MiroUfs",
++  # 首启里程碑（纯 RAM、无 IPSW kernelcache）先跳过 kex-binding 重绑定：
++  # 该步骤要读 prelinked IOStorageFamily 的 vtable，CI 上没有 kernelcache。
++  # 代价是 MiroUfs 用 build-storage-classes.py 编进来的基类，运行期可能出现
++  # 重复 OSMetaClass，进系统前必须补回这一步。
+   "build-miro-ram-block.py",
+   "build-miro-boot-log.py",
+ ]
+@@ -158,9 +161,12 @@ timeout = 30
  # 16 regions, which the ADT cannot express, so 2 GiB from 0x80000000 stays the
  # conservative first-boot value.
  dram_size = "0x80000000"
