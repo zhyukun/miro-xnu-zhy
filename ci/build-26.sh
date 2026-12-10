@@ -182,6 +182,10 @@ if [ -n "$CFG" ]; then
   perl -pi -e 's/^CONFIG_XNU_OWNER_(CACHE_MOUNT|CACHE_STARTUP|BOOT_MANIFEST|DATA_MOUNT|UNION_SYSTEMOS|CRYPTEX_FILES)=y/# CONFIG_XNU_OWNER_$1 is not set/' "$CFG"
   grep -n "XNU_OWNER" "$CFG" || true
 fi
+# 3.7/6 调试：让基线脚本自报链接参数（本轮临时）
+perl -0pi -e 's/^(#!\/bin\/bash\n)/$1set -x\n/' "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"
+grep -n "^set -x" "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh" || true
+
 echo "   clang: $(clang --version | head -1)"
 echo "   xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ')"
 cd "$ROOT/unixnu"
@@ -192,6 +196,15 @@ set +e
 RC=${PIPESTATUS[0]}
 set -e
 echo "exit=$RC"
+# 调试：看归档里的绑定符号到底在不在
+for a in "$ROOT/unixnu/out"/*/*/*/tree/build/miro-platform-power/libMiroPlatformPower.a \
+         "$ROOT/unixnu/out"/*/*/*/tree/build/miro-ufs/libMiroUfs.a; do
+  [ -f "$a" ] || continue
+  echo "==== nm $a"
+  xcrun nm -gU "$a" 2>/dev/null | grep -E "ApplePMGR|sheng_original|IOBlockStorageDevice" | head -20 || true
+  echo "== 成员"
+  xcrun ar t "$a" 2>/dev/null || true
+done
 
 # ---------------------------------------------------------------- 4. 收产物
 say "收集产物"
