@@ -134,6 +134,16 @@ say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
 ./unixnu defconfig miro_defconfig -D "$ROOT/unixnu-miro" --os "${OS_VER}"
 ./unixnu status --os "${OS_VER}" --json 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); b=d['board']; print('arch =', b.get('arch')); print('root =', b.get('root'))" || true
+
+# 首启是纯 RAM 引导：没有 Data seed，也没有签名过的 owner root，所以 owner 那几个
+# 需要“真 root 校验”的开关必须先关掉，否则构建脚本直接拒绝：
+#   The offline SystemOS mount requires real independent owner root enforcement
+CFG=$(find "$ROOT/unixnu/out" -name .config -print | head -1)
+echo "config = $CFG"
+if [ -n "$CFG" ]; then
+  perl -pi -e 's/^CONFIG_XNU_OWNER_(CACHE_MOUNT|CACHE_STARTUP|BOOT_MANIFEST|DATA_MOUNT)=y/# CONFIG_XNU_OWNER_$1 is not set/' "$CFG"
+  grep -n "XNU_OWNER" "$CFG" || true
+fi
 echo "   clang: $(clang --version | head -1)"
 echo "   xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ')"
 cd "$ROOT/unixnu"
