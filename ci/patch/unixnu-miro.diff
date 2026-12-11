@@ -335,6 +335,84 @@ index 0000000..022280e
 + 	MOV64	x1, SCTLR_EL1_DEFAULT
 + 	cmp		x0, x1
 + 	bne		.
+diff --git a/patches/xnu/08-c-world-badges.patch b/patches/xnu/08-c-world-badges.patch
+new file mode 100644
+index 0000000..22d6948
+--- /dev/null
++++ b/patches/xnu/08-c-world-badges.patch
+@@ -0,0 +1,72 @@
++diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
++--- a/osfmk/arm64/arm_vm_init.c
+++++ b/osfmk/arm64/arm_vm_init.c
++@@ -1807,9 +1807,58 @@
++ #define ARM64_PHYSMAP_SLIDE_RANGE (1ULL << 30) // 1 GB
++ #define ARM64_PHYSMAP_SLIDE_MASK  (ARM64_PHYSMAP_SLIDE_RANGE - 1)
++ 
+++
+++#if defined(BCM2837)
+++/*
+++ * miro 面包屑（C 世界版）。把 boot_args 里的帧缓冲当画布，刷一段 512 像素的色条。
+++ * entry != 0：MMU 刚开，只有 V=P 窗口可用，所以先验证帧缓冲确实落在
+++ *   [physBase, physBase + memSize) 里，不在就什么也不写（绝不制造翻译异常）。
+++ * entry == 0：pmap 已可用，用 ml_io_map 拿内核 VA，设备内存不缓存，写完即上屏。
+++ */
+++static void
+++miro_badge(boot_args *args, int entry, unsigned row, uint32_t argb)
+++{
+++	uintptr_t phys = (uintptr_t)args->Video.v_baseAddr;
+++	unsigned rb = (unsigned)args->Video.v_rowBytes;
+++	uint32_t *p;
+++
+++	if (!phys || rb < 512 * 4 || (args->Video.v_depth & kBootVideoDepthMask) != 32) {
+++		return;
+++	}
+++	if (entry) {
+++		uintptr_t lo = (uintptr_t)args->physBase;
+++		uintptr_t hi = lo + (uintptr_t)args->memSize;
+++		if (phys < lo || phys + (uintptr_t)16 * rb > hi) {
+++			return;
+++		}
+++		p = (uint32_t *)(phys + (uintptr_t)row * rb);
+++	} else {
+++		p = (uint32_t *)ml_io_map(phys, (size_t)16 * rb);
+++		if (!p) {
+++			return;
+++		}
+++		p = (uint32_t *)((uintptr_t)p + (uintptr_t)row * rb);
+++	}
+++	for (unsigned i = 0; i < 512; ++i) {
+++		p[i] = argb;
+++	}
+++	__asm__ volatile("dsb sy" ::: "memory");
+++	if (entry) {
+++		for (uintptr_t a = (uintptr_t)p & ~(uintptr_t)63;
+++		     a < (uintptr_t)(p + 512); a += 64) {
+++			__asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+++		}
+++		__asm__ volatile("dsb sy" ::: "memory");
+++	}
+++}
+++#endif /* BCM2837 */
+++
++ void
++ arm_vm_init(uint64_t memory_size, boot_args * args)
++ {
+++#if defined(BCM2837)
+++	miro_badge(args, 1, 6, 0x0000FFFF);	/* 青：进了 arm_vm_init */
+++#endif
++ 	vm_map_address_t va_l1, va_l1_end;
++ 	tt_entry_t       *cpu_l1_tte;
++ 	vm_map_address_t va_l2, va_l2_end;
++@@ -2392,6 +2441,9 @@
++ 	first_avail = avail_start;
++ 	patch_low_glo_static_region(args->topOfKernelData, avail_start - args->topOfKernelData);
++ 	enable_preemption();
+++#if defined(BCM2837)
+++	miro_badge(args, 0, 8, 0x00FFFFFF);	/* 白：arm_vm_init 走完 */
+++#endif
++ }
++ 
++ /*
 diff --git a/patches/xnu/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 similarity index 100%
 rename from patches/xnu/01-amfi-bringup-guards.patch
@@ -376,10 +454,10 @@ similarity index 100%
 rename from patches/xnu/05-launchd-job-policy.patch
 rename to patches/xnu/disabled/05-launchd-job-policy.patch
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..cb4eb2e 100644
+index d24a9f8..4939855 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,8 @@
+@@ -1,8 +1,9 @@
 -# Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -393,6 +471,7 @@ index d24a9f8..cb4eb2e 100644
 -05-launchd-job-policy.patch
  06-crash-registers.patch
 +07-non-apple-start-hazards.patch
++08-c-world-badges.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
