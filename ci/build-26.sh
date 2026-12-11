@@ -220,10 +220,6 @@ export XNU_MIRO_STUB_ARCHIVE="$STUB_DIR/libMiroStubs.a"
 export XNU_PMGR_ARCHIVE="$STUB_DIR/libMiroStubs.a"
 ls -l "$STUB_DIR/libMiroStubs.a"
 
-# 3.7/6 调试：让基线脚本自报链接参数（本轮临时）
-perl -0pi -e 's/^(#!\/bin\/bash\n)/$1set -x\n/' "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"
-grep -n "^set -x" "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh" || true
-
 # 屏幕文本控制台（package/BootLog.c 里的 miro_fb_init/miro_fb_putc）在 libMiroBootLog.a 里，
 # 只有把这个开关打开，基线脚本才会 force_load 它；否则 arm_vm_init / printf 会缺符号。
 export XNU_MIRO_BOOT_LOG=1
@@ -238,15 +234,6 @@ set +e
 RC=${PIPESTATUS[0]}
 set -e
 echo "exit=$RC"
-# 调试：看归档里的绑定符号到底在不在
-for a in "$ROOT/unixnu/out"/*/*/*/tree/build/miro-platform-power/libMiroPlatformPower.a \
-         "$ROOT/unixnu/out"/*/*/*/tree/build/miro-ufs/libMiroUfs.a; do
-  [ -f "$a" ] || continue
-  echo "==== nm $a"
-  xcrun nm -gU "$a" 2>/dev/null | grep -E "ApplePMGR|sheng_original|IOBlockStorageDevice" | head -20 || true
-  echo "== 成员"
-  xcrun ar t "$a" 2>/dev/null || true
-done
 
 # ---------------------------------------------------------------- 4. 收产物
 say "收集产物"

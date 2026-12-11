@@ -421,14 +421,14 @@ index 0000000..022280e
 + 	bne		.
 diff --git a/patches/xnu/08-c-world-badges.patch b/patches/xnu/08-c-world-badges.patch
 new file mode 100644
-index 0000000..dd22507
+index 0000000..185d6e1
 --- /dev/null
 +++ b/patches/xnu/08-c-world-badges.patch
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,132 @@
 +diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
 +--- a/osfmk/arm64/arm_vm_init.c
 ++++ b/osfmk/arm64/arm_vm_init.c
-+@@ -1807,9 +1807,58 @@
++@@ -1807,9 +1807,93 @@
 + #define ARM64_PHYSMAP_SLIDE_RANGE (1ULL << 30) // 1 GB
 + #define ARM64_PHYSMAP_SLIDE_MASK  (ARM64_PHYSMAP_SLIDE_RANGE - 1)
 + 
@@ -478,6 +478,41 @@ index 0000000..dd22507
 ++}
 ++#endif /* BCM2837 */
 ++
+++/* 屏幕文本控制台的入口（BootLog.c）；在映射建立前调用它是空操作。 */
+++#if defined(BCM2837)
+++extern void miro_fb_init(uintptr_t, unsigned, unsigned, unsigned, unsigned);
+++extern void miro_fb_putc(char);
+++
+++static void
+++miro_say(const char *s)
+++{
+++	while (*s) {
+++		miro_fb_putc(*s++);
+++	}
+++}
+++
+++static void
+++miro_say_hex(const char *tag, uint64_t v)
+++{
+++	static const char digits[] = "0123456789abcdef";
+++	char buf[20];
+++	int n = 0;
+++
+++	miro_say(tag);
+++	miro_say("0x");
+++	for (int shift = 60; shift >= 0; shift -= 4) {
+++		unsigned nib = (unsigned)((v >> shift) & 0xf);
+++		if (n == 0 && nib == 0 && shift != 0) {
+++			continue;
+++		}
+++		buf[n++] = digits[nib];
+++	}
+++	for (int i = 0; i < n; ++i) {
+++		miro_fb_putc(buf[i]);
+++	}
+++}
+++#endif /* BCM2837 */
+++
 + void
 + arm_vm_init(uint64_t memory_size, boot_args * args)
 + {
@@ -487,7 +522,7 @@ index 0000000..dd22507
 + 	vm_map_address_t va_l1, va_l1_end;
 + 	tt_entry_t       *cpu_l1_tte;
 + 	vm_map_address_t va_l2, va_l2_end;
-+@@ -2392,6 +2441,32 @@
++@@ -2392,6 +2476,34 @@
 + 	first_avail = avail_start;
 + 	patch_low_glo_static_region(args->topOfKernelData, avail_start - args->topOfKernelData);
 + 	enable_preemption();
@@ -497,8 +532,6 @@ index 0000000..dd22507
 ++	 * 之后 kprintf 的每个字符都会被画到屏幕上。取不到就什么都不做。
 ++	 */
 ++	{
-++		extern void miro_fb_init(uintptr_t, unsigned, unsigned, unsigned, unsigned);
-++		extern void miro_fb_putc(char);
 ++		uintptr_t fb = (uintptr_t)args->Video.v_baseAddr;
 ++		unsigned rb = (unsigned)args->Video.v_rowBytes;
 ++		unsigned rows = (unsigned)args->Video.v_height;
@@ -506,12 +539,16 @@ index 0000000..dd22507
 ++		if (fb && rb >= 512 * 4 && rows) {
 ++			uintptr_t va = ml_io_map(fb, (size_t)rows * rb);
 ++			if (va) {
-++				const char *m = "miro: arm_vm_init done; kprintf now goes to screen\n";
 ++				miro_fb_init(va, (unsigned)args->Video.v_width, rows, rb,
 ++				    (unsigned)(args->Video.v_depth & kBootVideoDepthMask));
-++				while (*m) {
-++					miro_fb_putc(*m++);
-++				}
+++				miro_say("miro: arm_vm_init done; kprintf now goes to screen\n");
+++				miro_say_hex("video base=", (uint64_t)fb);
+++				miro_say_hex(" rb=", (uint64_t)rb);
+++				miro_say_hex(" w=", (uint64_t)args->Video.v_width);
+++				miro_say_hex(" h=", (uint64_t)rows);
+++				miro_say_hex(" d=", (uint64_t)args->Video.v_depth);
+++				miro_say_hex(" kbase=", (uint64_t)(uintptr_t)va);
+++				miro_say("\n");
 ++			}
 ++		}
 ++	}
