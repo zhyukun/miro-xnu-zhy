@@ -186,8 +186,13 @@ EOF
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
+# 每次全新装配目标树：out/ 里那份 tree/.cache 一旦是旧的，device 新补丁就进不了构建
+say "3.55/6 清空 out（强制重装目标树）"
+rm -rf "$ROOT/unixnu/out"
 ./unixnu defconfig miro_defconfig -D "$ROOT/unixnu-miro" --os "${OS_VER}"
 ./unixnu status --os "${OS_VER}" --json 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); b=d['board']; print('arch =', b.get('arch')); print('root =', b.get('root'))" || true
+echo "-- 目标树里的 device series："
+find "$ROOT/unixnu/out" -path '*miro/tree/patches/xnu/series' -exec sh -c 'echo "  $1"; tail -3 "$1"' _ {} \; 2>/dev/null || true
 
 # 首启是纯 RAM 引导：没有 Data seed，也没有签名过的 owner root，所以 owner 那几个
 # 需要“真 root 校验”的开关必须先关掉，否则构建脚本直接拒绝：
