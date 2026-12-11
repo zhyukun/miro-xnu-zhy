@@ -224,6 +224,10 @@ ls -l "$STUB_DIR/libMiroStubs.a"
 perl -0pi -e 's/^(#!\/bin\/bash\n)/$1set -x\n/' "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh"
 grep -n "^set -x" "$ROOT/unixnu-miro/scripts/build-xnu-4k-baseline.sh" || true
 
+# 屏幕文本控制台（package/BootLog.c 里的 miro_fb_init/miro_fb_putc）在 libMiroBootLog.a 里，
+# 只有把这个开关打开，基线脚本才会 force_load 它；否则 arm_vm_init / printf 会缺符号。
+export XNU_MIRO_BOOT_LOG=1
+
 echo "   clang: $(clang --version | head -1)"
 echo "   xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ')"
 cd "$ROOT/unixnu"

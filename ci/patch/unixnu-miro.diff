@@ -79,6 +79,90 @@ index b7812a6..27b5cab 100644
   vm_map_offset_t addr=0;uint64_t scanned=0;int best=0;
   int thrown=0;
   while(scanned<(160ull<<20) && (best<2 || !thrown)) {
+diff --git a/package/BootLog.c b/package/BootLog.c
+index 7bb7262..7ae6653 100644
+--- a/package/BootLog.c
++++ b/package/BootLog.c
+@@ -219,4 +219,77 @@ void boot_log_start(void)
+   }
+   if (&native_ufs_log_probe) native_ufs_log_probe(0xE2, "writer entering");
+   boot_log_writer_impl(0);
+-}
+\ No newline at end of file
++}/* ===== miro 屏幕文本控制台 ============================================
++ * arm_vm_init 在用 ml_io_map 拿到帧缓冲的内核 VA 之后调用 miro_fb_init()；
++ * 此后 printf.c 里的 miro_printbuf_putc 会把每个 kprintf 字符转进 miro_fb_putc，
++ * 内核的输出就直接出现在屏幕上（字模复用 package/Font.h，和 BootProgress 同一套）。
++ */
++#include <stdint.h>
++#include "Font.h"
++#define MIRO_FB_CELL_W 6
++#define MIRO_FB_CELL_H 14
++static const uint64_t miro_fb_font[] = GLYPH_FONT;
++static uintptr_t miro_fb_frame;
++static unsigned miro_fb_width, miro_fb_height, miro_fb_stride, miro_fb_scale = 1;
++static unsigned miro_fb_cols, miro_fb_row = 10, miro_fb_col;
++
++static void
++miro_fb_glyph(unsigned row, unsigned col, unsigned code)
++{
++  if (code < 32 || code > 126) code = '?';
++  uint64_t glyph = miro_fb_font[code - 32];
++  unsigned scale = miro_fb_scale;
++  unsigned y0 = row * MIRO_FB_CELL_H * scale;
++  unsigned x0 = col * MIRO_FB_CELL_W * scale;
++  if (y0 + MIRO_FB_CELL_H * scale > miro_fb_height ||
++      x0 + MIRO_FB_CELL_W * scale > miro_fb_width) return;
++  for (unsigned y = 0; y < MIRO_FB_CELL_H; ++y) {
++    unsigned bits = y < 6 ? (unsigned)(glyph >> (32 + y * 5))
++                   : y < 12 ? (unsigned)(glyph >> ((y - 6) * 5)) : 0;
++    for (unsigned dx = 0; dx < MIRO_FB_CELL_W; ++dx) {
++      uint32_t color = (dx < 5 && ((bits >> dx) & 1)) ? 0x00FFFFFFu : 0x00000000u;
++      for (unsigned sy = 0; sy < scale; ++sy) {
++        for (unsigned sx = 0; sx < scale; ++sx) {
++          uintptr_t at = miro_fb_frame + (uintptr_t)(y0 + y * scale + sy) * miro_fb_stride +
++                         (uintptr_t)(x0 + dx * scale + sx) * 4;
++          *(volatile uint32_t *)at = color;
++        }
++      }
++    }
++  }
++}
++
++void
++miro_fb_init(uintptr_t frame, unsigned width, unsigned height, unsigned stride, unsigned depth)
++{
++  if (miro_fb_frame || !frame || !width || !height || !stride || depth != 32) return;
++  if (stride < width * 4u) return;
++  miro_fb_frame = frame;
++  miro_fb_width = width;
++  miro_fb_height = height;
++  miro_fb_stride = stride;
++  miro_fb_scale = (width >= 2160 && height >= 1400) ? 3 : (width >= 1080 ? 2 : 1);
++  miro_fb_cols = width / (MIRO_FB_CELL_W * miro_fb_scale);
++  if (miro_fb_cols > 118) miro_fb_cols = 118;
++  miro_fb_row = 10;
++  miro_fb_col = 0;
++  /* 文本区清黑，顺便擦掉装载器留下的菜单字 */
++  for (unsigned y = MIRO_FB_CELL_H * miro_fb_scale * 10; y < height; ++y)
++    for (unsigned x = 0; x < width; ++x)
++      *(volatile uint32_t *)(miro_fb_frame + (uintptr_t)y * stride + (uintptr_t)x * 4) = 0;
++  __asm__ volatile("dsb sy" ::: "memory");
++}
++
++void
++miro_fb_putc(char c)
++{
++  if (!miro_fb_frame) return;
++  if (c == '\r') { miro_fb_col = 0; return; }
++  if (c == '\n') { miro_fb_col = 0; miro_fb_row++; return; }
++  if (c == '\t') c = ' ';
++  if (c < 32 || c > 126) return;
++  if (miro_fb_col >= miro_fb_cols) { miro_fb_col = 0; miro_fb_row++; }
++  if ((miro_fb_row + 1) * MIRO_FB_CELL_H * miro_fb_scale > miro_fb_height) return;
++  miro_fb_glyph(miro_fb_row, miro_fb_col, (unsigned char)c);
++  miro_fb_col++;
++}
 diff --git a/patches/xnu/06-crash-registers.patch b/patches/xnu/06-crash-registers.patch
 index 157012c..b8ae577 100644
 --- a/patches/xnu/06-crash-registers.patch
@@ -337,10 +421,10 @@ index 0000000..022280e
 + 	bne		.
 diff --git a/patches/xnu/08-c-world-badges.patch b/patches/xnu/08-c-world-badges.patch
 new file mode 100644
-index 0000000..22d6948
+index 0000000..dd22507
 --- /dev/null
 +++ b/patches/xnu/08-c-world-badges.patch
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,95 @@
 +diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
 +--- a/osfmk/arm64/arm_vm_init.c
 ++++ b/osfmk/arm64/arm_vm_init.c
@@ -403,16 +487,67 @@ index 0000000..22d6948
 + 	vm_map_address_t va_l1, va_l1_end;
 + 	tt_entry_t       *cpu_l1_tte;
 + 	vm_map_address_t va_l2, va_l2_end;
-+@@ -2392,6 +2441,9 @@
++@@ -2392,6 +2441,32 @@
 + 	first_avail = avail_start;
 + 	patch_low_glo_static_region(args->topOfKernelData, avail_start - args->topOfKernelData);
 + 	enable_preemption();
 ++#if defined(BCM2837)
+++	/*
+++	 * 帧缓冲的内核 VA 在这里取一次，交给 BootLog.c 里的屏幕文本控制台；
+++	 * 之后 kprintf 的每个字符都会被画到屏幕上。取不到就什么都不做。
+++	 */
+++	{
+++		extern void miro_fb_init(uintptr_t, unsigned, unsigned, unsigned, unsigned);
+++		extern void miro_fb_putc(char);
+++		uintptr_t fb = (uintptr_t)args->Video.v_baseAddr;
+++		unsigned rb = (unsigned)args->Video.v_rowBytes;
+++		unsigned rows = (unsigned)args->Video.v_height;
+++
+++		if (fb && rb >= 512 * 4 && rows) {
+++			uintptr_t va = ml_io_map(fb, (size_t)rows * rb);
+++			if (va) {
+++				const char *m = "miro: arm_vm_init done; kprintf now goes to screen\n";
+++				miro_fb_init(va, (unsigned)args->Video.v_width, rows, rb,
+++				    (unsigned)(args->Video.v_depth & kBootVideoDepthMask));
+++				while (*m) {
+++					miro_fb_putc(*m++);
+++				}
+++			}
+++		}
+++	}
 ++	miro_badge(args, 0, 8, 0x00FFFFFF);	/* 白：arm_vm_init 走完 */
 ++#endif
 + }
 + 
 + /*
+diff --git a/patches/xnu/09-kprintf-to-screen.patch b/patches/xnu/09-kprintf-to-screen.patch
+new file mode 100644
+index 0000000..9521dac
+--- /dev/null
++++ b/patches/xnu/09-kprintf-to-screen.patch
+@@ -0,0 +1,22 @@
++diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
++--- a/osfmk/kern/printf.c
+++++ b/osfmk/kern/printf.c
++@@ -1008,11 +1008,18 @@
++ /* Every kernel printf goes through vprintf_internal's putc callback. Capture
++  * each character before the console sees it; cons_putc_locked() only carries
++  * the kernel debugger's output. */
+++/*
+++ * miro：把 kprintf 的字符同时送到屏幕文本控制台（BootLog.c 的 miro_fb_putc）。
+++ * 帧缓冲映射由 arm_vm_init 建立；映射之前 miro_fb_putc 自己会直接返回。
+++ */
+++extern void miro_fb_putc(char c);
+++
++ static void
++ miro_printbuf_putc(int ch, void *arg)
++ {
++ 	char c = (char) ch;
++ 	miro_log_append(&c, 1);
+++	miro_fb_putc(c);
++ 	console_printbuf_putc(ch, arg);
++ }
++ 
 diff --git a/patches/xnu/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 similarity index 100%
 rename from patches/xnu/01-amfi-bringup-guards.patch
@@ -454,10 +589,10 @@ similarity index 100%
 rename from patches/xnu/05-launchd-job-policy.patch
 rename to patches/xnu/disabled/05-launchd-job-policy.patch
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..4939855 100644
+index d24a9f8..d1de355 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,9 @@
+@@ -1,8 +1,10 @@
 -# Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -472,6 +607,7 @@ index d24a9f8..4939855 100644
  06-crash-registers.patch
 +07-non-apple-start-hazards.patch
 +08-c-world-badges.patch
++09-kprintf-to-screen.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
