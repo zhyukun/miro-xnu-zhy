@@ -244,6 +244,97 @@ index 0000000..157012c
 + kern_return_t
 + bsd_exception(
 + 	exception_type_t        exception,
+diff --git a/patches/xnu/07-non-apple-start-hazards.patch b/patches/xnu/07-non-apple-start-hazards.patch
+new file mode 100644
+index 0000000..022280e
+--- /dev/null
++++ b/patches/xnu/07-non-apple-start-hazards.patch
+@@ -0,0 +1,85 @@
++diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
++--- a/osfmk/arm64/start.s
+++++ b/osfmk/arm64/start.s
++@@ -127,7 +127,9 @@
++ LEXT(reset_vector)
++ 	// Preserve x0 for start_first_cpu, if called
++ 	// Unlock the core for debugging
+++#if !defined(BCM2837)
++ 	msr		OSLAR_EL1, xzr
+++#endif /* !BCM2837: OSLAR_EL1 is Apple-private; the access is UNDEFINED elsewhere */
++ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
++ 
++ #if !(defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR))
++@@ -229,6 +231,26 @@
++ 	.align	3
++ 	.globl EXT(_start)
++ LEXT(_start)
+++#if defined(BCM2837)
+++	/*
+++	 * BCM2837：入口面包屑。屏幕左上（绿条下方第二行）刷一段品红，
+++	 * 证明控制流已经到达内核的第一条指令。此处 MMU 关、x0 = boot_args 物理地址。
+++	 * boot_args.Video[0] 在 0x28，Video[2]（行字节数）在 0x38。
+++	 */
+++	ldr	x9, [x0, #0x28]
+++	ldr	x12, [x0, #0x38]
+++	cbz	x9, Lbcm_badge1_done
+++	cbz	x12, Lbcm_badge1_done
+++	add	x9, x9, x12, lsl #1
+++	MOV64	x10, 0xFFFF00FF
+++	mov	x11, #512
+++Lbcm_badge1_loop:
+++	str	w10, [x9], #4
+++	subs	x11, x11, #1
+++	b.ne	Lbcm_badge1_loop
+++	dsb	sy
+++Lbcm_badge1_done:
+++#endif /* BCM2837 */
++ 	ARM64_PROLOG
++ 	b	EXT(start_first_cpu)
++ 
++@@ -468,7 +490,9 @@
++ LEXT(start_first_cpu)
++ 
++ 	// Unlock the core for debugging
+++#if !defined(BCM2837)
++ 	msr		OSLAR_EL1, xzr
+++#endif /* !BCM2837: OSLAR_EL1 is Apple-private; the access is UNDEFINED elsewhere */
++ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
++ 
++ 	mov		x20, x0
++@@ -747,12 +771,33 @@
++ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
++ #endif /* HAS_APPLE_PAC */
++ 
+++
+++#if defined(BCM2837)
+++	/*
+++	 * BCM2837：第二枚面包屑。走到这里说明启动页表已经从 boot_args 建完，
+++	 * 马上要开 MMU。此时仍是 MMU 关、x20 = boot_args 物理地址。
+++	 */
+++	ldr	x9, [x20, #0x28]
+++	ldr	x12, [x20, #0x38]
+++	cbz	x9, Lbcm_badge2_done
+++	cbz	x12, Lbcm_badge2_done
+++	add	x9, x9, x12, lsl #3
+++	MOV64	x10, 0xFFFFFF00
+++	mov	x11, #512
+++Lbcm_badge2_loop:
+++	str	w10, [x9], #4
+++	subs	x11, x11, #1
+++	b.ne	Lbcm_badge2_loop
+++	dsb	sy
+++Lbcm_badge2_done:
+++#endif /* BCM2837 */
+++
++ 	// Enable caches, MMU, ROP and JOP
++ 	MOV64   x0, SCTLR_EL1_DEFAULT
++ 	MSR_SCTLR_EL1_X0
++ 	isb		sy
++ 
++-#if !VMAPPLE
+++#if !VMAPPLE && !defined(BCM2837)
++ 	MOV64	x1, SCTLR_EL1_DEFAULT
++ 	cmp		x0, x1
++ 	bne		.
 diff --git a/patches/xnu/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 similarity index 100%
 rename from patches/xnu/01-amfi-bringup-guards.patch
@@ -285,10 +376,10 @@ similarity index 100%
 rename from patches/xnu/05-launchd-job-policy.patch
 rename to patches/xnu/disabled/05-launchd-job-policy.patch
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..798c637 100644
+index d24a9f8..cb4eb2e 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,7 @@
+@@ -1,8 +1,8 @@
 -# Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -301,6 +392,7 @@ index d24a9f8..798c637 100644
  04-ufs-console-log.patch
 -05-launchd-job-policy.patch
  06-crash-registers.patch
++07-non-apple-start-hazards.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
