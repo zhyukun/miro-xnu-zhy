@@ -42,6 +42,13 @@ index 929716a..dd85841 100644
  CONFIG_XNU_OWNER_CACHE_MOUNT=y
  CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="8846FE78-2910-4297-AF97-D59BB6F8FC16"
  # Union composition: mount the SystemOS cryptex over / so dyld's first search path
+diff --git a/drivers/ArmCpu b/drivers/ArmCpu
+index 1951cc8..5f37026 160000
+--- a/drivers/ArmCpu
++++ b/drivers/ArmCpu
+@@ -1 +1 @@
+-Subproject commit 1951cc8444b340d7d8879e9418220cf29eb711d7
++Subproject commit 5f3702697ed80fd2e98594de1af7e32b4b77b08b-dirty
 diff --git a/dts/miro.dts b/dts/miro.dts
 index 63154ce..d1e5f41 100644
 --- a/dts/miro.dts
@@ -585,6 +592,186 @@ index 0000000..9521dac
 + 	console_printbuf_putc(ch, arg);
 + }
 + 
+diff --git a/patches/xnu/10-entry-proof.patch b/patches/xnu/10-entry-proof.patch
+new file mode 100644
+index 0000000..df8150a
+--- /dev/null
++++ b/patches/xnu/10-entry-proof.patch
+@@ -0,0 +1,174 @@
++diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
++index 734bad5..5cfe7b3 100644
++--- a/osfmk/arm64/start.s
+++++ b/osfmk/arm64/start.s
++@@ -125,6 +125,27 @@ LEXT(LowResetVectorBase)
++ 	.align	7
++ 	.globl EXT(reset_vector)
++ LEXT(reset_vector)
+++	/* miro k8：硬编码据点（不读 boot_args）+ 装上自己的异常向量 */
+++	MOV64	x15, 0xFF00FF00
+++	adrp	x13, EXT(LowExceptionVectorBase)@page
+++	add	x13, x13, EXT(LowExceptionVectorBase)@pageoff
+++	msr	VBAR_EL1, x13
+++	isb	sy
+++	MOV64	x10, 0xFC800000
+++	mov	x11, #8
+++	mov	x12, #1200
+++Lmiro_g_row_r:
+++	mov	x13, x12
+++	mov	x14, x10
+++Lmiro_g_px_r:
+++	str	w15, [x14], #4
+++	subs	x13, x13, #1
+++	b.ne	Lmiro_g_px_r
+++	MOV64	x16, 5760
+++	add	x10, x10, x16
+++	subs	x11, x11, #1
+++	b.ne	Lmiro_g_row_r
+++	dsb	sy
++ 	// Preserve x0 for start_first_cpu, if called
++ 	// Unlock the core for debugging
++ #if !defined(BCM2837)
++@@ -231,6 +252,27 @@ LEXT(ResetHandlerData)
++ 	.align	3
++ 	.globl EXT(_start)
++ LEXT(_start)
+++	/* miro k8：硬编码据点（不读 boot_args）+ 装上自己的异常向量 */
+++	MOV64	x15, 0xFF00FF00
+++	adrp	x13, EXT(LowExceptionVectorBase)@page
+++	add	x13, x13, EXT(LowExceptionVectorBase)@pageoff
+++	msr	VBAR_EL1, x13
+++	isb	sy
+++	MOV64	x10, 0xFC800000
+++	mov	x11, #8
+++	mov	x12, #1200
+++Lmiro_g_row_e:
+++	mov	x13, x12
+++	mov	x14, x10
+++Lmiro_g_px_e:
+++	str	w15, [x14], #4
+++	subs	x13, x13, #1
+++	b.ne	Lmiro_g_px_e
+++	MOV64	x16, 5760
+++	add	x10, x10, x16
+++	subs	x11, x11, #1
+++	b.ne	Lmiro_g_row_e
+++	dsb	sy
++ #if defined(BCM2837)
++ 	/*
++ 	 * BCM2837：入口面包屑。屏幕左上（绿条下方第二行）刷一段品红，
++@@ -264,42 +306,92 @@ Lbcm_badge1_done:
++ 	.align 12, 0
++ 	.global	EXT(LowExceptionVectorBase)
++ LEXT(LowExceptionVectorBase)
++-	/* EL1 SP 0 */
++-	b		.
+++	/* EL1 SP0 / EL1 SPx / EL0-64 / EL0-32 共 16 个槽，每个记录自己的类号 */
+++	mov	x9, #0
+++	MOV64	x15, 0xFFFF0000
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #1
+++	MOV64	x15, 0xFFFF8000
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #2
+++	MOV64	x15, 0xFFFFFF00
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
++-	/* EL1 SP1 */
+++	mov	x9, #3
+++	MOV64	x15, 0xFF00FF00
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #4
+++	MOV64	x15, 0xFF00FFFF
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #5
+++	MOV64	x15, 0xFF0080FF
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #6
+++	MOV64	x15, 0xFFFF00FF
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
++-	/* EL0 64 */
+++	mov	x9, #7
+++	MOV64	x15, 0xFF8000FF
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #8
+++	MOV64	x15, 0xFF400000
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #9
+++	MOV64	x15, 0xFF804000
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #10
+++	MOV64	x15, 0xFF808000
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
++-	/* EL0 32 */
+++	mov	x9, #11
+++	MOV64	x15, 0xFF008000
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #12
+++	MOV64	x15, 0xFF008080
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #13
+++	MOV64	x15, 0xFF000080
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
+++	mov	x9, #14
+++	MOV64	x15, 0xFF800080
+++	b	EXT(miro_exc_handler)
++ 	.align	7
++-	b		.
++-	.align 12, 0
+++	mov	x9, #15
+++	MOV64	x15, 0xFF400080
+++	b	EXT(miro_exc_handler)
+++	.align	12, 0
+++	.align	3
+++	.globl	EXT(miro_exc_handler)
+++LEXT(miro_exc_handler)
+++	/* x9=类号(0..15)，x15=颜色；替身高度=基址+类号*128KiB */
+++	MOV64	x16, 0xFC800000
+++	add	x10, x16, x9, lsl #17
+++	mov	x11, #6
+++	mov	x12, #1200
+++Lmiro_exc_row:
+++	mov	x13, x12
+++	mov	x14, x10
+++Lmiro_exc_px:
+++	str	w15, [x14], #4
+++	subs	x13, x13, #1
+++	b.ne	Lmiro_exc_px
+++	MOV64	x16, 5760
+++	add	x10, x10, x16
+++	subs	x11, x11, #1
+++	b.ne	Lmiro_exc_row
+++	dsb	sy
+++	b	.
++ 
++ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
++ /*
 diff --git a/patches/xnu/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 similarity index 100%
 rename from patches/xnu/01-amfi-bringup-guards.patch
@@ -626,10 +813,10 @@ similarity index 100%
 rename from patches/xnu/05-launchd-job-policy.patch
 rename to patches/xnu/disabled/05-launchd-job-policy.patch
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..d1de355 100644
+index d24a9f8..d2866ff 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,10 @@
+@@ -1,8 +1,11 @@
 -# Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -645,6 +832,7 @@ index d24a9f8..d1de355 100644
 +07-non-apple-start-hazards.patch
 +08-c-world-badges.patch
 +09-kprintf-to-screen.patch
++10-entry-proof.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
