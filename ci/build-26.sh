@@ -227,6 +227,10 @@ export XNU_MIRO_BOOT_LOG=1
 echo "   clang: $(clang --version | head -1)"
 echo "   xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ')"
 cd "$ROOT/unixnu"
+# 让补丁必定重新落地：清掉上次缓存下来的已准备 xnu 工作树（它会被按 feeds 重建并重放 series）
+say "3.7/6 清掉 xnu-work 缓存，强制重放补丁序列"
+find "$ROOT/unixnu/out" -type d -name xnu-work -prune -print -exec rm -rf {} + 2>/dev/null || true
+echo "series:"; cat "$ROOT/unixnu-miro/patches/xnu/series"
 set +e
 ./unixnu build kernel --os "$OS_VER" -D "$ROOT/unixnu-miro" -j "$JOBS" --skip-prelink \
   --local-module "refer:xnu=$XNU_DIR" \
@@ -234,6 +238,30 @@ set +e
 RC=${PIPESTATUS[0]}
 set -e
 echo "exit=$RC"
+
+# ---------------------------------------------------------------- 3.9 补丁落地核查
+say "3.9/6 核查 10-entry-proof 是否真的落到源码里"
+set +e
+for f in $(find "$ROOT" -name start.s -path '*arm64*' 2>/dev/null | head -10); do
+  echo "-- $f  row_r=$(grep -c miro_g_row_r "$f")  exc=$(grep -c miro_exc_handler "$f")  size=$(wc -c < "$f")"
+done
+echo "-- 内核里是否含 0xFC800000 的 MOV64 序列："
+python3 - "$ROOT" <<'PY'
+import glob, struct, sys
+root = sys.argv[1]
+def le(v): return struct.pack("<I", v)
+def movk(rd, imm, hw): return le(0xF2800000 | (hw << 21) | ((imm & 0xffff) << 5) | rd)
+pat = movk(10,0,3)+movk(10,0,2)+movk(10,0xFC80,1)+movk(10,0,0)
+for k in glob.glob(root + "/unixnu/out/**/mach.development*", recursive=True):
+    if k.endswith(('.dSYM','.exp','.a')) or 'unstripped' in k:
+        continue
+    try:
+        d = open(k, 'rb').read()
+    except OSError:
+        continue
+    print("   kernel", k, len(d), "entry-proof hits =", d.count(pat))
+PY
+set -e
 
 # ---------------------------------------------------------------- 4. 收产物
 say "收集产物"
