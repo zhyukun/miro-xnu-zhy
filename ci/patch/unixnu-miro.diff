@@ -774,23 +774,10 @@ index 0000000..df8150a
 + /*
 diff --git a/patches/xnu/11-boot-phases.patch b/patches/xnu/11-boot-phases.patch
 new file mode 100755
-index 0000000..53a97ec
+index 0000000..bfc0c9a
 --- /dev/null
 +++ b/patches/xnu/11-boot-phases.patch
-@@ -0,0 +1,37 @@
-+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
-+index ffe7ce0..802c651 100644
-+--- a/bsd/kern/bsd_init.c
-++++ b/bsd/kern/bsd_init.c
-+@@ -506,6 +506,8 @@ bsd_init(void)
-+ #define bsd_init_kprintf(x, ...)
-+ #endif
-+ 
-++	printf("MIRO BOOT bsd_init enter\n");
-++
-+ 	throttle_init();
-+ 
-+ 	printf(copyright);
+@@ -0,0 +1,24 @@
 +diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
 +index c977c98..c5803f0 100644
 +--- a/osfmk/kern/startup.c
