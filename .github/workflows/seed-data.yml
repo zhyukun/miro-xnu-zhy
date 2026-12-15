@@ -1,12 +1,8 @@
 name: data seed
 
-# 只做一件 mac 独占的事：生成 1 GiB 的 APFS Data 种子（owner-data-1g.dbr + seed.json）。
-# 不需要编译、不需要 SystemOS、不需要大磁盘：峰值约 12 GB（IPSW 6.8 + OS 成员 5.1），
-# 免费 macOS runner（14 GB）够用。跑完把 artifact 里的两个文件拖回本地，
-# 之后 OS / SystemOS / 策略 / QEMU 全部在 Linux 上做。
-#
-# 做法：把 prepare-owner-data-fixture.py 的种子尺寸从 32m 改成 1g（省掉 seed-data-grow 那一步），
-# 其余完全照原脚本：hdiutil create -fs APFS → 挂载 → 从 OS 镜像的 /private/var 拷贝 → detach。
+# 只做一件 mac 独占的事：生成 1 GiB 的 APFS Data 种子，并打成内核认识的 DBRDISK1。
+# 峰值约 12 GB（IPSW 6.8 + OS 成员 5.1），免费 macOS runner（14 GB 磁盘）够用。
+# 产物：owner-data-1g.dbr（DBRDISK1 打包，非 UDIF）+ seed.json。
 
 on:
   workflow_dispatch:
@@ -41,9 +37,10 @@ jobs:
         run: |
           sw_vers
           uname -m
+          id -u
           df -g / | tail -2
 
-      - name: 取 UniXNU（只要脚本和缓存目录）
+      - name: 取 UniXNU（脚本 + 打包器）
         run: |
           set -euo pipefail
           git init UniXNU
@@ -52,6 +49,7 @@ jobs:
           git fetch --depth 1 origin "${{ inputs.unixnu_ref }}"
           git checkout FETCH_HEAD
           mkdir -p .cache/firmware/target-volumes/os-mount
+          test -f drivers/DarwinBoot/Test/packed_ramdisk.py
           df -g / | tail -1
 
       - name: 取 OS 成员（044-76040-038.dmg）
@@ -60,25 +58,35 @@ jobs:
           cd UniXNU
           URL="https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
           curl -fL --retry 3 -o /tmp/restore.ipsw "$URL"
-          ls -l /tmp/restore.ipsw
           unzip -j -o /tmp/restore.ipsw '044-76040-038.dmg' -d .cache/firmware/target-volumes/
           rm -f /tmp/restore.ipsw
-          ls -l .cache/firmware/target-volumes/
+          ls -l .cache/firmware/target-volumes/ | head
           df -g / | tail -1
+
+      - name: 把 fixture 的种子尺寸改成 1 GiB
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          p = Path('scripts/prepare-owner-data-fixture.py')
+          text = p.read_text()
+          before = text
+          text = re.sub(r"'32m'", "'1g'", text)
+          text = re.sub(r'"32m"', '"1g"', text)
+          text = re.sub(r"32 \* 1024\*\*2", "1024**3", text)
+          text = re.sub(r"32 \* 1024 \*\* 2", "1024**3", text)
+          if text == before:
+              raise SystemExit('seed size pattern not found; fixture changed')
+          p.write_text(text)
+          print([l for l in text.splitlines() if 'hdiutil' in l or '1024**3' in l][:6])
+          PY
 
       - name: 挂 OS 镜像并造 1 GiB 种子
         run: |
           set -euo pipefail
           cd UniXNU
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('scripts/prepare-owner-data-fixture.py')
-          text = p.read_text()
-          text = text.replace("'-size', '32m'", "'-size', '1g'")
-          text = text.replace('32 * 1024**2', '1024**3')
-          p.write_text(text)
-          print('patched:', "'-size', '1g'" in text, '1024**3' in text)
-          PY
           VOL=".cache/firmware/target-volumes/044-76040-038.dmg"
           hdiutil attach -readonly -nobrowse -noverify -noautofsck \
             -mountpoint .cache/firmware/target-volumes/os-mount "$VOL"
@@ -86,16 +94,52 @@ jobs:
           test -f .cache/firmware/target-volumes/os-mount/sbin/launchd
           python3 scripts/prepare-owner-data-fixture.py --output .cache/firmware/owner-data
           hdiutil detach .cache/firmware/target-volumes/os-mount || true
+          ls -l .cache/firmware/owner-data
           df -g / | tail -1
 
-      - name: 改成内核认识的档名
+      - name: 补 SpringBoard  Preferences（uid 必须 501）
         run: |
           set -euo pipefail
           cd UniXNU/.cache/firmware/owner-data
-          ls -l
-          cp owner-data-32.cdr owner-data-1g.dbr
-          shasum -a 256 owner-data-1g.dbr
-          cat seed.json
+          RAW=$(ls owner-data*.cdr owner-data*.dmg 2>/dev/null | head -1)
+          echo "raw=$RAW"
+          test -n "$RAW"
+          hdiutil resize -size 1g "$RAW" || true
+          hdiutil attach -imagekey diskimage-class=CRawDiskImage -nobrowse -owners on \
+            -mountpoint mnt "$RAW"
+          python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+          prefs = Path('mnt/mobile/Library/Preferences/com.apple.springboard.plist')
+          prefs.parent.mkdir(parents=True, exist_ok=True)
+          values = plistlib.loads(prefs.read_bytes()) if prefs.exists() else {}
+          values.update(SBDisableAutoDim=True, SBDontDimOrLockOnAC=True, SBDisableIdleSleep=True)
+          prefs.write_bytes(plistlib.dumps(values, fmt=plistlib.FMT_BINARY))
+          prefs.chmod(0o600)
+          st = prefs.stat()
+          print('uid', st.st_uid, 'gid', st.st_gid, 'size', st.st_size)
+          if st.st_uid != 501:
+              raise SystemExit('seed preferences are not owned by uid 501')
+          PY
+          hdiutil detach mnt
+
+      - name: 打包成 DBRDISK1
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          RAW=$(ls .cache/firmware/owner-data/owner-data*.cdr .cache/firmware/owner-data/owner-data*.dmg 2>/dev/null | head -1)
+          test -n "$RAW"
+          python3 drivers/DarwinBoot/Test/packed_ramdisk.py "$RAW" .cache/firmware/owner-data/owner-data-1g.dbr
+          ls -l .cache/firmware/owner-data/
+          python3 - <<'PY'
+          from pathlib import Path
+          dbr = next(Path('.cache/firmware/owner-data').glob('owner-data-1g.dbr'))
+          head = dbr.read_bytes()[:16]
+          print('magic', head[:8], 'size', dbr.stat().st_size)
+          if head[:8] != b'DBRDISK1':
+              raise SystemExit('not a DBRDISK1 image')
+          PY
+          cat .cache/firmware/owner-data/seed.json
 
       - name: 上传种子
         if: always()
