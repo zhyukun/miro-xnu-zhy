@@ -1,0 +1,109 @@
+name: data seed
+
+# 只做一件 mac 独占的事：生成 1 GiB 的 APFS Data 种子（owner-data-1g.dbr + seed.json）。
+# 不需要编译、不需要 SystemOS、不需要大磁盘：峰值约 12 GB（IPSW 6.8 + OS 成员 5.1），
+# 免费 macOS runner（14 GB）够用。跑完把 artifact 里的两个文件拖回本地，
+# 之后 OS / SystemOS / 策略 / QEMU 全部在 Linux 上做。
+#
+# 做法：把 prepare-owner-data-fixture.py 的种子尺寸从 32m 改成 1g（省掉 seed-data-grow 那一步），
+# 其余完全照原脚本：hdiutil create -fs APFS → 挂载 → 从 OS 镜像的 /private/var 拷贝 → detach。
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'runner 标签（macos-26 足够）'
+        default: macos-26
+      unixnu_ref:
+        description: 'UniXNU 提交'
+        default: 8542980d02b4d2cc5c32ee3542de1760b2562aac
+
+permissions:
+  contents: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  seed:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 磁盘与宿主
+        run: |
+          sw_vers
+          uname -m
+          df -g / | tail -2
+
+      - name: 取 UniXNU（只要脚本和缓存目录）
+        run: |
+          set -euo pipefail
+          git init UniXNU
+          cd UniXNU
+          git remote add origin https://github.com/UniXNU/UniXNU.git
+          git fetch --depth 1 origin "${{ inputs.unixnu_ref }}"
+          git checkout FETCH_HEAD
+          mkdir -p .cache/firmware/target-volumes/os-mount
+          df -g / | tail -1
+
+      - name: 取 OS 成员（044-76040-038.dmg）
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          URL="https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw"
+          curl -fL --retry 3 -o /tmp/restore.ipsw "$URL"
+          ls -l /tmp/restore.ipsw
+          unzip -j -o /tmp/restore.ipsw '044-76040-038.dmg' -d .cache/firmware/target-volumes/
+          rm -f /tmp/restore.ipsw
+          ls -l .cache/firmware/target-volumes/
+          df -g / | tail -1
+
+      - name: 挂 OS 镜像并造 1 GiB 种子
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('scripts/prepare-owner-data-fixture.py')
+          text = p.read_text()
+          text = text.replace("'-size', '32m'", "'-size', '1g'")
+          text = text.replace('32 * 1024**2', '1024**3')
+          p.write_text(text)
+          print('patched:', "'-size', '1g'" in text, '1024**3' in text)
+          PY
+          VOL=".cache/firmware/target-volumes/044-76040-038.dmg"
+          hdiutil attach -readonly -nobrowse -noverify -noautofsck \
+            -mountpoint .cache/firmware/target-volumes/os-mount "$VOL"
+          ls .cache/firmware/target-volumes/os-mount | head
+          test -f .cache/firmware/target-volumes/os-mount/sbin/launchd
+          python3 scripts/prepare-owner-data-fixture.py --output .cache/firmware/owner-data
+          hdiutil detach .cache/firmware/target-volumes/os-mount || true
+          df -g / | tail -1
+
+      - name: 改成内核认识的档名
+        run: |
+          set -euo pipefail
+          cd UniXNU/.cache/firmware/owner-data
+          ls -l
+          cp owner-data-32.cdr owner-data-1g.dbr
+          shasum -a 256 owner-data-1g.dbr
+          cat seed.json
+
+      - name: 上传种子
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: owner-data-${{ github.run_number }}
+          path: |
+            UniXNU/.cache/firmware/owner-data/owner-data-1g.dbr
+            UniXNU/.cache/firmware/owner-data/seed.json
+          if-no-files-found: error
+          retention-days: 30
