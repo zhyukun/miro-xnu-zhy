@@ -1,0 +1,203 @@
+name: qemu os root
+
+# 在 macOS 上把 UniXNU-qemu 的 iPadOS 17.7.11 跑到 SpringBoard。
+# 就是把 README「iPadOS userland」那一节搬到 runner 上：
+#   ./unixnu defconfig qemu_defconfig → build package kernel（两遍，第二遍才链 PMGR 桥）
+#   ./unixnu build payload
+#   scripts/build-os-root.py          （hdiutil / diskutil / uid 501，只能 macOS 跑）
+#   ./unixnu defconfig qemu_root_defconfig → build kernel → build payload --trust-cache --data-ramdisk
+#   scripts/run-qemu.py --os-root --accel hvf
+#
+# 磁盘账（GB）：IPSW 6.8 + OS raw 5.7 + OS dmg 5.1 + SystemOS 3.3 + Data 种子 1 + 产物 2 ≈ 24
+# GitHub 免费 macOS runner 只有 14 GB 空闲：os-root 必须用大磁盘 runner；
+# kernel-payload 模式约 12 GB，免费 runner 可跑，用来先验证构建链。
+#
+# 本仓库 ci/ 下的两个补丁：
+#   ci/unixnu.patch  架构字符串可被 profile 覆盖、17.7 的 SystemOS 卷 UUID 默认值、tarball 导入的 pin 检查
+#   ci/qemu.patch    board.toml 的 [components] 段、两个 configs 的 CONFIG_XNU_BUILD_ARCHIVES
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '跑哪一段'
+        type: choice
+        options: [kernel-payload, os-root]
+        default: kernel-payload
+      runner:
+        description: 'runner 标签；os-root 需要 ≥45 GB 空闲磁盘'
+        default: macos-26
+      unique_chip_id:
+        description: '平台种子（本仓库固定这一个）'
+        default: bec8dbd14e105543
+      seconds:
+        description: 'os-root 跑多久（HVF 约 100 秒到 SpringBoard）'
+        default: '1800'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qemu-os-root-${{ github.ref }}-${{ inputs.mode }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  UNIXNU_XNU_ARCH_STRING: arm64
+  UNIXNU_QEMU_ACCEL: hvf
+  UNIXNU_REF: 8542980d02b4d2cc5c32ee3542de1760b2562aac
+  QEMU_REF: 97b75b1f63c6b7e895cd7646029db741d5fe5488
+  MODE: ${{ inputs.mode }}
+  SECONDS_TOTAL: ${{ inputs.seconds }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 磁盘与宿主盘点
+        run: |
+          set -e
+          sw_vers
+          uname -m
+          sysctl -n hw.ncpu hw.memsize
+          df -g / | tail -2
+          FREE=$(df -g / | tail -1 | awk '{print $4}')
+          echo "free=${FREE} GB, mode=${MODE}"
+          if [ "$MODE" = "os-root" ] && [ "$FREE" -lt 45 ]; then
+            echo "::error::os-root 需要 ≥45 GB 空闲，本机只有 ${FREE} GB。换大磁盘 runner 再跑。"
+            exit 1
+          fi
+          rm -rf ~/Library/Caches/Homebrew 2>/dev/null || true
+
+      - name: 取 UniXNU 与 UniXNU-qemu 并打补丁
+        run: |
+          set -euo pipefail
+          git init UniXNU
+          cd UniXNU
+          git remote add origin https://github.com/UniXNU/UniXNU.git
+          git fetch --depth 1 origin "$UNIXNU_REF"
+          git checkout FETCH_HEAD
+          git submodule update --init --recursive --depth 1
+          git apply --whitespace=nowarn "$GITHUB_WORKSPACE/ci/unixnu.patch"
+          ln -sfn SoftwareAES drivers/NativeAES
+          ln -sfn XnuPrelink kits/NativePrelink
+          cd ..
+          git init UniXNU-qemu
+          cd UniXNU-qemu
+          git remote add origin https://github.com/xVanTuring/UniXNU-qemu.git
+          git fetch --depth 1 origin "$QEMU_REF"
+          git checkout FETCH_HEAD
+          git apply --whitespace=nowarn "$GITHUB_WORKSPACE/ci/qemu.patch"
+          ls -l board.toml configs
+
+      - name: 装宿主依赖
+        run: |
+          set -e
+          brew install qemu openssl@3 || brew upgrade qemu openssl@3 || true
+          qemu-system-aarch64 --version | head -1
+          echo "openssl: $(brew --prefix openssl@3)"
+          ls "$(brew --prefix qemu)/share/qemu/edk2-aarch64-code.fd"
+
+      - name: 选 qemu_defconfig 并取 IPSW
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          ./unixnu defconfig qemu_defconfig -D ../UniXNU-qemu
+          ./unixnu ipsw fetch -D ../UniXNU-qemu
+          ls -l out/ipsw | head
+          df -g / | tail -1
+
+      - name: 编 qemu 内核与 payload
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          export UNIXNU_IPSW=$(ls out/ipsw/*.ipsw | head -1)
+          echo "IPSW: $UNIXNU_IPSW"
+          # 第一遍 PMGR 桥只是 no-op，第二遍才链上参考内核
+          ./unixnu build package kernel -D ../UniXNU-qemu > kernel-1.log 2>&1 || { tail -40 kernel-1.log; exit 1; }
+          ./unixnu build package kernel -D ../UniXNU-qemu > kernel-2.log 2>&1 || { tail -40 kernel-2.log; exit 1; }
+          ./unixnu build payload -D ../UniXNU-qemu --unique-chip-id "${{ inputs.unique_chip_id }}" > payload.log 2>&1 \
+            || { tail -40 payload.log; exit 1; }
+          tail -5 kernel-2.log payload.log
+
+      - name: 生成 OS 根链（hdiutil 段）
+        if: inputs.mode == 'os-root'
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          export UNIXNU_IPSW=$(ls out/ipsw/*.ipsw | head -1)
+          cd out/qemu/tree
+          python3 scripts/build-os-root.py --openssl-prefix "$(brew --prefix openssl@3)" > "$GITHUB_WORKSPACE/os-root.log" 2>&1 \
+            || { tail -60 "$GITHUB_WORKSPACE/os-root.log"; exit 1; }
+          tail -20 "$GITHUB_WORKSPACE/os-root.log"
+          df -g / | tail -1
+
+      - name: 编 qemu_root 内核与 payload
+        if: inputs.mode == 'os-root'
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          export UNIXNU_IPSW=$(ls out/ipsw/*.ipsw | head -1)
+          export XNU_OWNER_DATA_VOLUME_UUID=$(python3 -c "import json; print(json.load(open('../UniXNU-qemu/.cache/firmware/owner-data/seed.json'))['volume_uuid'])")
+          echo "data volume uuid: ${XNU_OWNER_DATA_VOLUME_UUID}"
+          ./unixnu defconfig qemu_root_defconfig -D ../UniXNU-qemu
+          ./unixnu build kernel -D ../UniXNU-qemu > root-kernel.log 2>&1 || { tail -40 root-kernel.log; exit 1; }
+          ./unixnu build payload -D ../UniXNU-qemu --unique-chip-id "${{ inputs.unique_chip_id }}" \
+            --trust-cache out/qemu/tree/build/original-static-system-trust/original-static-system.bundle \
+            --data-ramdisk ../UniXNU-qemu/.cache/firmware/owner-data/owner-data-1g.dbr \
+            > root-payload.log 2>&1 || { tail -40 root-payload.log; exit 1; }
+          tail -5 root-kernel.log root-payload.log
+
+      - name: 跑 --os-root 并抓进程表
+        if: inputs.mode == 'os-root'
+        run: |
+          set +e
+          cd UniXNU/out/qemu/tree
+          python3 scripts/run-qemu.py --os-root --accel hvf --seconds "$SECONDS_TOTAL" --every 30 > "$GITHUB_WORKSPACE/run.log" 2>&1 &
+          RUN_PID=$!
+          sleep 200
+          python3 scripts/qemu-ps.py > "$GITHUB_WORKSPACE/ps-200s.txt" 2>&1
+          python3 scripts/qemu-ps.py --log "$GITHUB_WORKSPACE/klog.txt" 2>&1 | tail -5
+          wait "$RUN_PID"
+          echo "run exit: $?"
+
+      - name: 状态快照
+        if: always()
+        run: |
+          cd UniXNU 2>/dev/null && ./unixnu status -D ../UniXNU-qemu 2>&1 | tail -40 || true
+          df -g / | tail -1
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-os-root-${{ inputs.mode }}-${{ github.run_number }}
+          path: |
+            UniXNU/kernel-1.log
+            UniXNU/kernel-2.log
+            UniXNU/payload.log
+            UniXNU/root-kernel.log
+            UniXNU/root-payload.log
+            os-root.log
+            run.log
+            ps-200s.txt
+            klog.txt
+            UniXNU/out/qemu/run/**
+            UniXNU/out/qemu/tree/build/**/*.json
+            UniXNU/out/qemu/tree/build/**/*.bundle
+            UniXNU/out/qemu/artifacts/**
+            UniXNU-qemu/.cache/firmware/owner-data/seed.json
+            UniXNU-qemu/.cache/firmware/owner-data/*.dbr
+          if-no-files-found: ignore
+          retention-days: 14

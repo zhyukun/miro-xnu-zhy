@@ -1,0 +1,40 @@
+diff --git a/board.toml b/board.toml
+index e60b2cd..d21c9ca 100644
+--- a/board.toml
++++ b/board.toml
+@@ -144,3 +144,13 @@ cpu_regs = "0"                       # one CPU
+ packed_data_ramdisk = true
+ ipad_identity = true
+ unique_chip_id = "required"          # .cache/platform-seed holds the one this checkout uses
++
++# The kernel archive list needs the platform drivers as components (the repository
++# predates the [components] include; without it the driver selects nothing).
++[components]
++include = [
++  "ArmDTPlatform",
++  "ArmCpu",
++  "SoftwareAES",
++  "XnuPrelink",
++]
+diff --git a/configs/qemu_defconfig b/configs/qemu_defconfig
+index ac4bcd1..ece2602 100644
+--- a/configs/qemu_defconfig
++++ b/configs/qemu_defconfig
+@@ -29,3 +29,6 @@ CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
+ CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/link-stubs/libLinkStubs.a"
+ CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
+ CONFIG_XNU_ARMVIRT_PLATFORM=n
++
++# The archive list builds the component providers before the kernel link.
++CONFIG_XNU_BUILD_ARCHIVES=y
+diff --git a/configs/qemu_root_defconfig b/configs/qemu_root_defconfig
+index 5be050f..d02901e 100644
+--- a/configs/qemu_root_defconfig
++++ b/configs/qemu_root_defconfig
+@@ -45,3 +45,6 @@ CONFIG_XNU_VERIFIED_ROOT_ARCHIVE="{tree}/build/verified-root-os-xnu-bundle/libVe
+ CONFIG_XNU_EXTRA_LD_ARCHIVES="{tree}/build/link-stubs/libLinkStubs.a"
+ CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
+ CONFIG_XNU_ARMVIRT_PLATFORM=n
++
++# The archive list builds the component providers before the kernel link.
++CONFIG_XNU_BUILD_ARCHIVES=y
