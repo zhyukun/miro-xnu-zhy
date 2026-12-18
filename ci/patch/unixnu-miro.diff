@@ -1,5 +1,5 @@
 diff --git a/board.toml b/board.toml
-index a253b5a..0f5ac45 100644
+index a253b5a..7f4c8b9 100644
 --- a/board.toml
 +++ b/board.toml
 @@ -58,7 +58,10 @@ archives = [
@@ -29,6 +29,38 @@ index a253b5a..0f5ac45 100644
  # Stage 2.5: paint a band at the isb right after msr sctlr_el1.
  entry_probe_after_mmu_band = true
  # Stage 3 waits by iteration count (cntpct may be trapped on this firmware).
+@@ -178,6 +184,8 @@ kernel_args = [
+   "boot-progress=2",
+   "armcpu-diagnostics=1",
+   "native-ufs-root=1",
++  # iOS 32 GiB 虚拟磁盘的 DWEXT1 映射槽位（userdata 分区内 4K 块号 7047168）：root 区内容全部经它翻译
++  "miro-darwin-map=7047168",
+   "native-ufs-diagnostics=1",
+   "-no_slto_panic",
+   "sheng-pmgr=2",
+@@ -188,9 +196,9 @@ kernel_args = [
+   # On 2026-10-29 a window aimed at the tail of userdata destroyed live filesystem data; the log window is the narrower,
+   # reversible half, and the user approved writing the partition for it on 2026-11-03.
+   "miro-log=1",
+-  # l13: the 8 GiB Data seed has no volatile mode, so the store window must be open
+-  # before the kernel mounts it. See native_ufs_store_open for the geometry check.
+-  "miro-data-persist=2",
++  # 2026-12-19 虚拟盘方案：Data 先走 payload 的 8 GiB 种子（RAM 覆盖），不落真分区。
++  # 2 会把 store 开在真 userdata 尾部（HyperOS 的 /data 里），写下去就是事故；先关。
++  "miro-data-persist=0",
+   "-apfs_shared_datavolume",
+   "panic_on_crash_disabled=1",
+   "ml-timeout-lock-panic-scale=40",
+@@ -233,7 +241,8 @@ chip_id = "208"
+ owned_memory_size = "0x10000000"
+ # UUID of the root volume, read out of the OS image the "linux" partition
+ # carries (APSB superblock at 0x3e1c400 of 044-76040-038.dmg).
+-root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
++# iOS 26.6.2 (23G90) os.dmg 里的 OS 卷 UUID（LuckG23G90.V53OS，role=system）。
++root_match_volume_uuid = "F7D783DC-C2F6-4B65-B0D4-899E9E5B1EF0"
+ packed_data_ramdisk = true
+ unique_chip_id = "required"
+ 
 diff --git a/configs/miro_defconfig b/configs/miro_defconfig
 index 929716a..dd85841 100644
 --- a/configs/miro_defconfig
@@ -42,13 +74,581 @@ index 929716a..dd85841 100644
  CONFIG_XNU_OWNER_CACHE_MOUNT=y
  CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="8846FE78-2910-4297-AF97-D59BB6F8FC16"
  # Union composition: mount the SystemOS cryptex over / so dyld's first search path
-diff --git a/drivers/ArmCpu b/drivers/ArmCpu
-index 1951cc8..5f37026 160000
---- a/drivers/ArmCpu
-+++ b/drivers/ArmCpu
-@@ -1 +1 @@
--Subproject commit 1951cc8444b340d7d8879e9418220cf29eb711d7
-+Subproject commit 5f3702697ed80fd2e98594de1af7e32b4b77b08b-dirty
+diff --git a/drivers/MiroUfs/DarwinMap.h b/drivers/MiroUfs/DarwinMap.h
+new file mode 100644
+index 0000000..5f9afb5
+--- /dev/null
++++ b/drivers/MiroUfs/DarwinMap.h
+@@ -0,0 +1,88 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#pragma once
++// DarwinMap —— 把 Android 侧 dwtool 生成的 DWEXT1 表接进 MiroUfs 的读路径。
++//
++// 分工：
++//   DwExtentMap.h  纯解析/翻译（已有）
++//   DarwinMap.h    这一层做"边界校验 + 读规划"，只依赖 DwExtentMap.h，不碰 IOKit
++//   MiroUfs.cpp    负责取表（从 userdata 里的槽位读 2 MiB）、分配内存、挂到 hostRead4k
++//
++// 约束（全部是硬失败，不做"尽量读"）：
++//   - 表必须自洽（CRC / 段连续 / 覆盖整幅镜像），由 dwmap::load 保证
++//   - 每一段的物理范围必须完整落在 userdata 分区内（含端块）
++//   - 逻辑块号超出 totalBlocks 一律拒绝
++//   - 读请求跨越段边界时由调用者按 run 拆开，不做隐式拼接
++
++#include "DwExtentMap.h"
++
++namespace dwmap {
++
++struct Translator {
++  Map      map;
++  uint64_t partFirst;   // userdata 分区首块（4K 块号，含）
++  uint64_t partLast;    // userdata 分区末块（4K 块号，含）
++  bool     ready;
++};
++
++// 单段是否完整落在 [first, last] 内
++inline bool extentInside (const Extent &e, uint64_t first, uint64_t last)
++{
++  if (!e.length) return false;
++  if (e.physical < first || e.physical > last) return false;
++  if (e.length > last - e.physical + 1) return false;
++  return true;
++}
++
++// 解析槽位里的整张表（slotBytes 为实际读到的字节数，通常 2 MiB）
++inline bool loadSlot (const uint8_t *slot, uint32_t slotBytes, Extent *extents, uint32_t capacity,
++                      Translator *out, const char **why)
++{
++  if (!slot || !extents || !out || capacity < kMaxExtents) { *why = "bad arguments"; return false; }
++  out->map.extents = extents;      // load() 往这里写段，必须先接上
++  out->map.count = 0;
++  if (!load (slot, slotBytes, &out->map, why)) return false;
++
++  for (uint32_t i = 0; i < out->map.count; ++i) {
++    if (!extentInside (out->map.extents[i], out->partFirst, out->partLast)) {
++      *why = "extent outside userdata";
++      out->ready = false;
++      return false;
++    }
++    if (out->map.extents[i].physical < 1000) {   // 与 dwtool 的安全底线保持一致
++      *why = "physical block below safety floor";
++      out->ready = false;
++      return false;
++    }
++  }
++  out->ready = true;
++  return true;
++}
++
++// 规划一次读：[logical, logical+blocks) 的第一段可连续长度。
++// 成功时给出该段起点的物理块号和本次可发块数（>=1、<= blocks）。
++inline bool plan (const Translator *t, uint64_t logical, uint64_t blocks,
++                  uint64_t *physical, uint64_t *run, const char **why)
++{
++  if (!t || !t->ready) { *why = "translator not ready"; return false; }
++  if (!blocks) { *why = "zero blocks"; return false; }
++  if (logical >= t->map.header.totalBlocks) { *why = "logical beyond image"; return false; }
++  if (blocks > t->map.header.totalBlocks - logical) { *why = "read crosses image end"; return false; }
++
++  uint64_t phys = 0;
++  if (!translate (&t->map, logical, &phys)) { *why = "logical hole"; return false; }
++  uint64_t avail = firstRun (&t->map, logical, blocks);
++  if (!avail) { *why = "empty run"; return false; }
++  if (!extentInside (Extent { logical, phys, avail }, t->partFirst, t->partLast)) {
++    *why = "run outside userdata";
++    return false;
++  }
++  *physical = phys;
++  *run = avail;
++  return true;
++}
++
++// 表头摘要，用于 IOLog 里那行自证
++inline uint64_t imageBlocks (const Translator *t) { return t->map.header.totalBlocks; }
++inline uint32_t extentCount (const Translator *t) { return t->map.count; }
++
++} // namespace dwmap
+diff --git a/drivers/MiroUfs/DwExtentMap.h b/drivers/MiroUfs/DwExtentMap.h
+new file mode 100644
+index 0000000..d982a7d
+--- /dev/null
++++ b/drivers/MiroUfs/DwExtentMap.h
+@@ -0,0 +1,203 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#pragma once
++// DWEXT1 映射表的解析与翻译。纯计算，不依赖 IOKit/libc，可直接编进内核。
++//
++// 表由 Android 侧 dwtool makemap 生成并在被 pin 的槽位里裸写；这里只负责把
++// 逻辑块号翻成 userdata 分区内的物理块号（4096 字节单位）。
++//
++// 格式（与 dwtool.c 的 struct map_header 一致，48 字节头 + 24 字节/段）：
++//   0  magic[8]      "DWEXT1\0\0"
++//   8  version       u32 = 1
++//   12 block_size    u32 = 4096
++//   16 image_size    u64 字节
++//   24 extent_count  u32
++//   28 header_size   u32 = 48
++//   32 total_blocks  u64
++//   40 crc32         u32（计算时本字段置 0）
++//   44 reserved      u32
++// 之后每段：logical u64 / physical u64 / length u64（均为 4096 字节块）
++// CRC 覆盖整张表（48 + 24*n 字节），计算时 crc 字段为 0。
++
++#include <stdint.h>
++
++namespace dwmap {
++
++static constexpr uint32_t kBlockBytes = 4096;
++static constexpr uint32_t kHeaderBytes = 48;
++static constexpr uint32_t kExtentBytes = 24;
++static constexpr uint32_t kVersion = 1;
++// 2 MiB 槽位在 4096+ 段/块 的实测占用下能放 87000 段，这里留同样的上限
++static constexpr uint32_t kMaxExtents = 87000;
++
++struct Extent {
++  uint64_t logical;   // 逻辑块号（0 起，连续）
++  uint64_t physical;  // userdata 分区内的物理块号
++  uint64_t length;    // 块数
++};
++
++struct Header {
++  uint64_t imageBytes;
++  uint64_t totalBlocks;
++  uint32_t version;
++  uint32_t blockSize;
++  uint32_t extentCount;
++  uint32_t headerBytes;
++  uint32_t crc32;
++};
++
++struct Map {
++  Header header;
++  Extent *extents;    // 调用者提供，容量 >= kMaxExtents 或按 extentCount 分配
++  uint32_t count;
++  bool validated;
++};
++
++// ---- 小工具（不引 libc）---------------------------------------------------
++inline uint32_t loadLe32 (const uint8_t *p)
++{
++  return uint32_t (p[0]) | (uint32_t (p[1]) << 8) | (uint32_t (p[2]) << 16) | (uint32_t (p[3]) << 24);
++}
++
++inline uint64_t loadLe64 (const uint8_t *p)
++{
++  return uint64_t (loadLe32 (p)) | (uint64_t (loadLe32 (p + 4)) << 32);
++}
++
++inline void storeLe32 (uint8_t *p, uint32_t v)
++{
++  p[0] = uint8_t (v); p[1] = uint8_t (v >> 8); p[2] = uint8_t (v >> 16); p[3] = uint8_t (v >> 24);
++}
++
++inline void storeLe64 (uint8_t *p, uint64_t v)
++{
++  storeLe32 (p, uint32_t (v));
++  storeLe32 (p + 4, uint32_t (v >> 32));
++}
++
++inline uint32_t crc32Step (uint32_t crc, const uint8_t *data, uint32_t bytes)
++{
++  for (uint32_t i = 0; i < bytes; ++i) {
++    crc ^= data[i];
++    for (unsigned bit = 0; bit < 8; ++bit) {
++      crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
++    }
++  }
++  return crc;
++}
++
++// 整表 CRC：头部的 crc32 字段按 0 参与计算
++inline uint32_t tableCrc (const uint8_t *table, uint32_t bytes, uint32_t extentCount)
++{
++  uint32_t crc = 0xffffffffU;
++  uint8_t head[kHeaderBytes];
++  for (uint32_t i = 0; i < kHeaderBytes; ++i) head[i] = table[i];
++  storeLe32 (head + 40, 0);
++  crc = crc32Step (crc, head, kHeaderBytes);
++  crc = crc32Step (crc, table + kHeaderBytes, extentCount * kExtentBytes);
++  return crc ^ 0xffffffffU;
++}
++
++inline uint32_t tableBytes (uint32_t extentCount)
++{
++  return kHeaderBytes + kExtentBytes * extentCount;
++}
++
++inline uint32_t slotBlocks (uint32_t extentCount)
++{
++  return (tableBytes (extentCount) + kBlockBytes - 1) / kBlockBytes;
++}
++
++// ---- 解析 ------------------------------------------------------------------
++inline bool readHeader (const uint8_t *block, Header *out, const char **why)
++{
++  const char magic[8] = { 'D', 'W', 'E', 'X', 'T', '1', 0, 0 };
++  for (unsigned i = 0; i < 8; ++i) {
++    if (block[i] != uint8_t (magic[i])) { *why = "bad magic"; return false; }
++  }
++  Header h;
++  h.version = loadLe32 (block + 8);
++  h.blockSize = loadLe32 (block + 12);
++  h.imageBytes = loadLe64 (block + 16);
++  h.extentCount = loadLe32 (block + 24);
++  h.headerBytes = loadLe32 (block + 28);
++  h.totalBlocks = loadLe64 (block + 32);
++  h.crc32 = loadLe32 (block + 40);
++  if (h.version != kVersion) { *why = "bad version"; return false; }
++  if (h.blockSize != kBlockBytes) { *why = "bad block size"; return false; }
++  if (h.headerBytes != kHeaderBytes) { *why = "bad header size"; return false; }
++  if (!h.extentCount || h.extentCount > kMaxExtents) { *why = "bad extent count"; return false; }
++  if (h.imageBytes != h.totalBlocks * uint64_t (kBlockBytes)) { *why = "image size / blocks mismatch"; return false; }
++  *out = h;
++  return true;
++}
++
++// table 必须包含完整的一整张表（tableBytes(count) 字节）。extents 由调用者提供。
++inline bool load (const uint8_t *table, uint32_t bytes, Map *out, const char **why)
++{
++  Header h;
++  if (!readHeader (table, &h, why)) return false;
++  uint32_t needed = tableBytes (h.extentCount);
++  if (bytes < needed) { *why = "table truncated"; return false; }
++  if (tableCrc (table, needed, h.extentCount) != h.crc32) { *why = "crc mismatch"; return false; }
++
++  uint64_t expectLogical = 0;
++  for (uint32_t i = 0; i < h.extentCount; ++i) {
++    const uint8_t *rec = table + kHeaderBytes + uint64_t (i) * kExtentBytes;
++    Extent e;
++    e.logical = loadLe64 (rec);
++    e.physical = loadLe64 (rec + 8);
++    e.length = loadLe64 (rec + 16);
++    if (e.logical != expectLogical) { *why = "logical gap or reorder"; return false; }
++    if (!e.length) { *why = "zero length extent"; return false; }
++    if (e.physical < 1000) { *why = "physical block below safety floor"; return false; }
++    if (e.logical + e.length > h.totalBlocks) { *why = "extent beyond image"; return false; }
++    out->extents[i] = e;
++    expectLogical += e.length;
++  }
++  if (expectLogical != h.totalBlocks) { *why = "coverage short of image"; return false; }
++
++  out->header = h;
++  out->count = h.extentCount;
++  out->validated = true;
++  return true;
++}
++
++// ---- 翻译 ------------------------------------------------------------------
++// 二分找第一条 logical <= 目标 的段。表是连续的，所以不存在空洞。
++inline const Extent *find (const Map *m, uint64_t logicalBlock)
++{
++  if (!m->validated || logicalBlock >= m->header.totalBlocks) return nullptr;
++  uint32_t lo = 0, hi = m->count;
++  while (lo + 1 < hi) {
++    uint32_t mid = (lo + hi) / 2;
++    if (m->extents[mid].logical <= logicalBlock) lo = mid; else hi = mid;
++  }
++  if (m->extents[lo].logical > logicalBlock) return nullptr;
++  return &m->extents[lo];
++}
++
++inline bool translate (const Map *m, uint64_t logicalBlock, uint64_t *physicalBlock)
++{
++  const Extent *e = find (m, logicalBlock);
++  if (!e) return false;
++  *physicalBlock = e->physical + (logicalBlock - e->logical);
++  return true;
++}
++
++// 从 logicalBlock 起、这一段的剩余块数；用于把大读拆成按段的连续读
++inline uint64_t runLength (const Map *m, uint64_t logicalBlock)
++{
++  const Extent *e = find (m, logicalBlock);
++  if (!e) return 0;
++  return e->length - (logicalBlock - e->logical);
++}
++
++// 一次读 [logical, logical + blocks)：返回第一段可连续的块数（>=1），
++// 调用者按这个长度发给 UFS，然后推进 logical。
++inline uint64_t firstRun (const Map *m, uint64_t logicalBlock, uint64_t blocks)
++{
++  uint64_t run = runLength (m, logicalBlock);
++  return run < blocks ? run : blocks;
++}
++
++} // namespace dwmap
+diff --git a/drivers/MiroUfs/MiroUfs.cpp b/drivers/MiroUfs/MiroUfs.cpp
+index f785ea0..2e1f892 100644
+--- a/drivers/MiroUfs/MiroUfs.cpp
++++ b/drivers/MiroUfs/MiroUfs.cpp
+@@ -47,6 +47,8 @@ extern const uint8_t verified_root_key[];
+ #include "RootDiagnostics.h"
+ #include "TransferPoll.h"
+ #include "SmmuTakeover.h"
++#include "DwExtentMap.h"
++#include "DarwinMap.h"
+ 
+ static UfsRootDiagnostics gRootDiagnostic;
+ static bool gRootDiagnosticEnabled;
+@@ -1973,6 +1975,104 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
+ }
+ #endif
+ 
++
++// Darwin (iOS) root image lives in a pinned file inside userdata; a DWEXT1 map in a fixed 2 MiB slot says which
++// physical 4K blocks the image occupies. Boot argument: miro-darwin-map=<slot 4K block, partition-relative>.
++#define kDarwinSlotBlocks 512ULL          // 2 MiB map slot
++#define kDarwinReadChunk 64ULL            // 256 KiB per transport read
++static dwmap::Translator gDarwin = {};
++static dwmap::Extent *gDarwinExtents = nullptr;
++static uint64_t gDarwinBaseLba = 0;
++static bool gDarwinActive = false;
++
++static IOReturn darwinRead4k (uint64_t logical, uint32_t blocks, void *dst)
++{
++  uint8_t *out = static_cast<uint8_t *> (dst);
++  const char *why = "no reason";
++  while (blocks) {
++    uint64_t phys = 0, run = 0;
++    if (!dwmap::plan (&gDarwin, logical, blocks, &phys, &run, &why)) {
++      IOLog ("NativeUfs: darwin map plan failed at %llu/%u: %s\n", logical, blocks, why);
++      return kIOReturnBadArgument;
++    }
++    uint32_t chunk = (uint32_t) (run < blocks ? run : blocks);
++    IOReturn r = hostRead4k (0, phys, chunk, out);
++    if (r != kIOReturnSuccess) return r;
++    out += (uint64_t) chunk * 4096ULL;
++    logical += chunk;
++    blocks -= chunk;
++  }
++  return kIOReturnSuccess;
++}
++
++// RootLayout.h fetches the manifest block before it knows whether a virtual disk is in use; this reader gives it the
++// DWEXT1 mapping once darwinBootLoad has built one.
++static IOReturn rootRegionReadDarwin (uint64_t block, uint32_t blocks, void *dst)
++{
++  return darwinRead4k (block, blocks, dst);
++}
++
++
++static IOReturn darwinWrite4k (uint64_t logical, uint32_t blocks, const void *src)
++{
++  const uint8_t *in = static_cast<const uint8_t *> (src);
++  const char *why = "no reason";
++  while (blocks) {
++    uint64_t phys = 0, run = 0;
++    if (!dwmap::plan (&gDarwin, logical, blocks, &phys, &run, &why)) {
++      IOLog ("NativeUfs: darwin write plan failed at %llu/%u: %s\n", logical, blocks, why);
++      return kIOReturnBadArgument;
++    }
++    uint32_t chunk = (uint32_t) (run < blocks ? run : blocks);
++    if (chunk > kDataMax / 4096U) chunk = (uint32_t) (kDataMax / 4096U);
++    IOReturn r = hostWriteRaw4k (0, phys, chunk, in, gDarwin.partFirst, gDarwin.partLast);
++    if (r != kIOReturnSuccess) return r;
++    in += (uint64_t) chunk * 4096ULL;
++    logical += chunk;
++    blocks -= chunk;
++  }
++  return kIOReturnSuccess;
++}
++
++static void darwinBootLoad (const RootLayout *layout)
++{
++  uint64_t slot = 0;
++  const char *why = "no reason";
++  bool ok = false;
++  if (!PE_parse_boot_argn ("miro-darwin-map", &slot, sizeof (slot)) || slot == 0) return;
++
++  uint8_t *buf = static_cast<uint8_t *> (IOMalloc (kDarwinSlotBlocks * 4096ULL));
++  gDarwinExtents = static_cast<dwmap::Extent *> (IOMalloc (sizeof (dwmap::Extent) * dwmap::kMaxExtents));
++  if (!buf || !gDarwinExtents) {
++    IOLog ("NativeUfs: darwin map allocation failed\n");
++  } else {
++    bzero (buf, kDarwinSlotBlocks * 4096ULL);
++    ok = true;
++    for (uint64_t done = 0; ok && done < kDarwinSlotBlocks; done += kDarwinReadChunk) {
++      IOReturn r = hostRead4k (0, layout->userdataFirst + slot + done, (uint32_t) kDarwinReadChunk,
++                               buf + done * 4096ULL);
++      if (r != kIOReturnSuccess) {
++        IOLog ("NativeUfs: darwin map slot read failed at %llu (%08x)\n", done, r);
++        ok = false;
++      }
++    }
++    gDarwin.partFirst = layout->userdataFirst;
++    gDarwin.partLast = layout->userdataLast;
++    if (ok && !dwmap::loadSlot (buf, (uint32_t) (kDarwinSlotBlocks * 4096ULL), gDarwinExtents, dwmap::kMaxExtents,
++                                &gDarwin, &why)) {
++      IOLog ("NativeUfs: darwin map rejected: %s\n", why);
++      ok = false;
++    }
++    if (ok) {
++      gDarwinBaseLba = layout->rootFirst;
++      gDarwinActive = true;
++      gRootRegionRead = rootRegionReadDarwin;
++      IOLog ("NativeUfs: darwin map ok, %u extents, %llu blocks, base LBA %llu, CRC %08x\n",
++             dwmap::extentCount (&gDarwin), dwmap::imageBlocks (&gDarwin), gDarwinBaseLba, gDarwin.map.header.crc32);
++    }
++    IOFree (buf, kDarwinSlotBlocks * 4096ULL);
++  }
++}
+ bool NativeUfsBlock::start (IOService *provider)
+ {
+   if (!bounce || !windowLock || !IOBlockStorageDevice::start (provider)) {
+@@ -1991,7 +2091,27 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+     return kIOReturnBadArgument;
+   }
+   if (buffer->getDirection () != kIODirectionIn) {
+-    return kIOReturnNotWritable;
++    if (!gDarwinActive || block < gDarwinBaseLba * 8ULL) return kIOReturnNotWritable;
++    if ((block % 8) || (count % 8)) return kIOReturnNotWritable;
++    uint64_t lba = block / 8ULL;
++    uint32_t left = (uint32_t) (count / 8ULL);
++    uint64_t done = 0;
++    IOReturn wr = kIOReturnSuccess;
++    while (left && wr == kIOReturnSuccess) {
++      uint32_t chunk = left > (uint32_t) (kDataMax / 4096U) ? (uint32_t) (kDataMax / 4096U) : left;
++      IOLockLock (windowLock);
++      uint64_t copied = buffer->readBytes (done * 4096ULL, bounce, chunk * 4096ULL);
++      if (copied == chunk * 4096ULL) wr = darwinWrite4k (lba + done, chunk, bounce);
++      else wr = kIOReturnBadArgument;
++      IOLockUnlock (windowLock);
++      if (wr == kIOReturnSuccess) { done += chunk; left -= chunk; }
++    }
++    if (wr != kIOReturnSuccess) {
++      __atomic_fetch_add (&native_ufs_block_failures, 1, __ATOMIC_RELAXED);
++      gRootDiagnostic.result = static_cast<uint32_t> (wr);
++    }
++    completion->action (completion->target, completion->parameter, wr, done * 4096ULL);
++    return kIOReturnSuccess;
+   }
+   if (!online) {
+     return kIOReturnNotReady;
+@@ -2006,7 +2126,12 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+     void unlock () { IOLockUnlock (mutex); }
+     IOReturn read (uint64_t lba, uint32_t blocks, void *out) {
+       uint64_t t0 = timerTicks ();
+-      IOReturn r = hostRead4k (0, lba, blocks, out);
++      IOReturn r;
++      if (gDarwinActive && lba >= gDarwinBaseLba) {
++        r = darwinRead4k (lba - gDarwinBaseLba, blocks, out);   // iOS root image: logical -> physical
++      } else {
++        r = hostRead4k (0, lba, blocks, out);
++      }
+       __atomic_fetch_add (&native_ufs_read_ticks, timerTicks () - t0, __ATOMIC_RELAXED);
+       return r;
+     }
+@@ -2524,6 +2649,28 @@ bool NativeUfs::start (IOService *provider)
+ }
+ 
+ #ifdef NATIVE_UFS_BLOCK_DEVICE
++// The GPT half of findRootLayout, without touching the root region: enough for darwinBootLoad to read the DWEXT1 slot
++// and establish the mapping the manifest read then needs.
++static bool rootGeometryOnly (RootLayout *layout, const char *wanted, const char **why)
++{
++  bzero (layout, sizeof (*layout));
++  GptTable table;
++  if (!rootGptRead (&table, why)) return false;
++  if (!rootGptEntriesValid (&table, why)) return false;
++  if (rootGptFind (wanted, &table, &layout->rootFirst, &layout->userdataLast, why)) {
++    layout->userdataFirst = layout->rootFirst;
++    return true;
++  }
++  uint64_t first = 0, last = 0;
++  if (!rootGptFind ("userdata", &table, &first, &last, why) || last - first + 1 < kRootRegionMinBlocks) {
++    *why = "no root partition";
++    return false;
++  }
++  layout->userdataFirst = layout->rootFirst = first;
++  layout->userdataLast = last;
++  return true;
++}
++
+ // Boot the root image's windows as block devices. Soft-fails (logs, publishes nothing).
+ bool NativeUfs::startRoot (IOService *provider)
+ {
+@@ -2536,12 +2683,21 @@ bool NativeUfs::startRoot (IOService *provider)
+   }
+   native_ufs_root_step = 2;
+   RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+-  if (!layout || !findRootLayout (layout, kRootPartition, &why)) {
++  if (!layout || !rootGeometryOnly (layout, kRootPartition, &why)) {
+     rootDiagnosticFailure (layout ? why : "root layout allocation failed");
+-    IOLog ("NativeUfs: root layout failed: %s\n", why);
++    IOLog ("NativeUfs: root layout geometry failed: %s\n", why);
+     if (layout) IOFree (layout, sizeof (RootLayout));
+     return false;
+   }
++  // The virtual disk must be mapped before the manifest is read, because the manifest lives inside it, not in the
++  // encrypted head of userdata.
++  darwinBootLoad (layout);
++  if (!findRootLayout (layout, kRootPartition, &why)) {
++    rootDiagnosticFailure (why);
++    IOLog ("NativeUfs: root layout failed: %s\n", why);
++    IOFree (layout, sizeof (RootLayout));
++    return false;
++  }
+   native_ufs_root_step = 3;
+   if (layout->manifestStatus != 0) {
+     rootDiagnosticFailure ("root manifest rejected");
+diff --git a/drivers/MiroUfs/RootCommands.h b/drivers/MiroUfs/RootCommands.h
+index e786792..59b37cf 100644
+--- a/drivers/MiroUfs/RootCommands.h
++++ b/drivers/MiroUfs/RootCommands.h
+@@ -348,6 +348,26 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
+   return status;
+ }
+ 
++// Raw WRITE(10) with an explicit inclusive LBA range on LUN 0. The darwin image writer proved the range
++// (an extent inside userdata) before calling; this function re-checks it and never touches store/log windows.
++static IOReturn hostWriteRaw4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src,
++                                uint64_t first, uint64_t last, bool fua = false)
++{
++  if (!gHost.ready || !src || !blocks || blocks > kDataMax / 4096 || lun != 0 || last < first ||
++      lba < first || lba > last || blocks > last - lba + 1) {
++    return kIOReturnBadArgument;
++  }
++  IOLockLock (gHost.lock);
++  gRootDiagnostic.lba = lba;
++  memcpy (gHost.virt + kDataOffset, src, blocks * 4096U);
++  uint8_t cdb[10] = { 0x2a, uint8_t (fua ? 0x08 : 0), uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
++                      0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
++  uint32_t scsi = 0;
++  IOReturn status = hostScsiDir (0, cdb, 10, 1, blocks * 4096U, 2000000, &scsi);
++  IOLockUnlock (gHost.lock);
++  return status;
++}
++
+ // SYNCHRONIZE CACHE(10) for the whole LUN: everything written so far is on the medium when this returns.
+ static IOReturn hostSyncCache (void)
+ {
+diff --git a/drivers/MiroUfs/RootLayout.h b/drivers/MiroUfs/RootLayout.h
+index 9f39f0f..2d3a7e3 100644
+--- a/drivers/MiroUfs/RootLayout.h
++++ b/drivers/MiroUfs/RootLayout.h
+@@ -30,6 +30,11 @@ struct RootLayout {
+ 
+ static uint8_t gScratch[kDataMax];
+ 
++// Virtual-disk ports (miro) keep the root region in a pinned file and translate logical blocks through a DWEXT1 map.
++// When this reader is set, the manifest block is fetched through that mapping instead of the raw transport.
++// Signature: (block within the root region, block count, destination) -> IOReturn.
++static IOReturn (*gRootRegionRead) (uint64_t, uint32_t, void *) = nullptr;
++
+ static uint32_t le32 (const uint8_t *at)
+ {
+   return uint32_t (at[0]) | (uint32_t (at[1]) << 8) | (uint32_t (at[2]) << 16) | (uint32_t (at[3]) << 24);
+@@ -225,7 +230,9 @@ static bool findRootLayout (RootLayout *layout, const char *wanted, const char *
+   gRootDiagnostic.last = layout->userdataLast;
+   gRootDiagnostic.stage = "root manifest";
+   // First block of the root region: manifest if the root image was flashed, ext4 otherwise.
+-  if (hostRead4k (0, layout->rootFirst, 1, gScratch) != kIOReturnSuccess) {
++  IOReturn firstBlock = gRootRegionRead ? gRootRegionRead (0, 1, gScratch)
++                                        : hostRead4k (0, layout->rootFirst, 1, gScratch);
++  if (firstBlock != kIOReturnSuccess) {
+     *why = "root region first block read";
+     return false;
+   }
 diff --git a/dts/miro.dts b/dts/miro.dts
 index 63154ce..d1e5f41 100644
 --- a/dts/miro.dts
