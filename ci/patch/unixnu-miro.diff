@@ -76,10 +76,10 @@ index 929716a..dd85841 100644
  # Union composition: mount the SystemOS cryptex over / so dyld's first search path
 diff --git a/drivers/MiroUfs/DarwinMap.h b/drivers/MiroUfs/DarwinMap.h
 new file mode 100644
-index 0000000..5f9afb5
+index 0000000..b6e5b0d
 --- /dev/null
 +++ b/drivers/MiroUfs/DarwinMap.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,90 @@
 +// SPDX-License-Identifier: BSD-2-Clause-Patent
 +#pragma once
 +// DarwinMap —— 把 Android 侧 dwtool 生成的 DWEXT1 表接进 MiroUfs 的读路径。
@@ -124,8 +124,10 @@ index 0000000..5f9afb5
 +  out->map.count = 0;
 +  if (!load (slot, slotBytes, &out->map, why)) return false;
 +
++  // 表里的 physical 是分区内相对块号，所以合法范围是 [0, 分区块数-1]。
++  const uint64_t partBlocks = out->partLast >= out->partFirst ? out->partLast - out->partFirst + 1 : 0;
 +  for (uint32_t i = 0; i < out->map.count; ++i) {
-+    if (!extentInside (out->map.extents[i], out->partFirst, out->partLast)) {
++    if (!extentInside (out->map.extents[i], 0, partBlocks ? partBlocks - 1 : 0)) {
 +      *why = "extent outside userdata";
 +      out->ready = false;
 +      return false;
@@ -378,7 +380,7 @@ index 0000000..d982a7d
 +
 +} // namespace dwmap
 diff --git a/drivers/MiroUfs/MiroUfs.cpp b/drivers/MiroUfs/MiroUfs.cpp
-index f785ea0..2e1f892 100644
+index f785ea0..b4b45e4 100644
 --- a/drivers/MiroUfs/MiroUfs.cpp
 +++ b/drivers/MiroUfs/MiroUfs.cpp
 @@ -47,6 +47,8 @@ extern const uint8_t verified_root_key[];
@@ -390,7 +392,7 @@ index f785ea0..2e1f892 100644
  
  static UfsRootDiagnostics gRootDiagnostic;
  static bool gRootDiagnosticEnabled;
-@@ -1973,6 +1975,104 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
+@@ -1973,6 +1975,105 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
  }
  #endif
  
@@ -415,7 +417,8 @@ index f785ea0..2e1f892 100644
 +      return kIOReturnBadArgument;
 +    }
 +    uint32_t chunk = (uint32_t) (run < blocks ? run : blocks);
-+    IOReturn r = hostRead4k (0, phys, chunk, out);
++    // DWEXT1 的 physical 是 userdata 分区内的相对 4K 块号；hostRead4k 要绝对 LBA
++    IOReturn r = hostRead4k (0, gDarwin.partFirst + phys, chunk, out);
 +    if (r != kIOReturnSuccess) return r;
 +    out += (uint64_t) chunk * 4096ULL;
 +    logical += chunk;
@@ -444,7 +447,7 @@ index f785ea0..2e1f892 100644
 +    }
 +    uint32_t chunk = (uint32_t) (run < blocks ? run : blocks);
 +    if (chunk > kDataMax / 4096U) chunk = (uint32_t) (kDataMax / 4096U);
-+    IOReturn r = hostWriteRaw4k (0, phys, chunk, in, gDarwin.partFirst, gDarwin.partLast);
++    IOReturn r = hostWriteRaw4k (0, gDarwin.partFirst + phys, chunk, in, gDarwin.partFirst, gDarwin.partLast);
 +    if (r != kIOReturnSuccess) return r;
 +    in += (uint64_t) chunk * 4096ULL;
 +    logical += chunk;
@@ -495,7 +498,7 @@ index f785ea0..2e1f892 100644
  bool NativeUfsBlock::start (IOService *provider)
  {
    if (!bounce || !windowLock || !IOBlockStorageDevice::start (provider)) {
-@@ -1991,7 +2091,27 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+@@ -1991,7 +2092,27 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
      return kIOReturnBadArgument;
    }
    if (buffer->getDirection () != kIODirectionIn) {
@@ -524,7 +527,7 @@ index f785ea0..2e1f892 100644
    }
    if (!online) {
      return kIOReturnNotReady;
-@@ -2006,7 +2126,12 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+@@ -2006,7 +2127,12 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
      void unlock () { IOLockUnlock (mutex); }
      IOReturn read (uint64_t lba, uint32_t blocks, void *out) {
        uint64_t t0 = timerTicks ();
@@ -538,7 +541,7 @@ index f785ea0..2e1f892 100644
        __atomic_fetch_add (&native_ufs_read_ticks, timerTicks () - t0, __ATOMIC_RELAXED);
        return r;
      }
-@@ -2524,6 +2649,28 @@ bool NativeUfs::start (IOService *provider)
+@@ -2524,6 +2650,28 @@ bool NativeUfs::start (IOService *provider)
  }
  
  #ifdef NATIVE_UFS_BLOCK_DEVICE
@@ -567,7 +570,7 @@ index f785ea0..2e1f892 100644
  // Boot the root image's windows as block devices. Soft-fails (logs, publishes nothing).
  bool NativeUfs::startRoot (IOService *provider)
  {
-@@ -2536,12 +2683,21 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -2536,12 +2684,21 @@ bool NativeUfs::startRoot (IOService *provider)
    }
    native_ufs_root_step = 2;
    RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
