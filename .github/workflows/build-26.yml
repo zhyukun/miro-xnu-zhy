@@ -17,7 +17,7 @@ name: build-26
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/26-darwin-disk]
     paths:
       - 'ci/**'
       - '.github/workflows/build-26.yml'

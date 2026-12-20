@@ -400,7 +400,7 @@ index f785ea0..b4b45e4 100644
 +// Darwin (iOS) root image lives in a pinned file inside userdata; a DWEXT1 map in a fixed 2 MiB slot says which
 +// physical 4K blocks the image occupies. Boot argument: miro-darwin-map=<slot 4K block, partition-relative>.
 +#define kDarwinSlotBlocks 512ULL          // 2 MiB map slot
-+#define kDarwinReadChunk 64ULL            // 256 KiB per transport read
++#define kDarwinReadChunk (kDataMax / 4096ULL) // 128 KiB per transport read (hostRead4k max)
 +static dwmap::Translator gDarwin = {};
 +static dwmap::Extent *gDarwinExtents = nullptr;
 +static uint64_t gDarwinBaseLba = 0;
@@ -1449,7 +1449,7 @@ diff --git a/patches/xnu/series b/patches/xnu/series
 index d24a9f8..855c4e6 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,12 @@
+@@ -1,8 +1,14 @@
 -# Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -1467,6 +1467,8 @@ index d24a9f8..855c4e6 100644
 +09-kprintf-to-screen.patch
 +10-entry-proof.patch
 +11-boot-phases.patch
++27-miro-early-fb-l3-reserve.patch
++29-miro-iolog-to-screen.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
@@ -1880,3 +1882,56 @@ index deb8478..ffcab93 100644
          revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
          if revision != expected:
              raise SystemExit(f'{source} is at {revision[:12]}, not the qualified IOStorageFamily {expected[:12]}')
+diff --git a/patches/xnu/27-miro-early-fb-l3-reserve.patch b/patches/xnu/27-miro-early-fb-l3-reserve.patch
+new file mode 100644
+--- /dev/null
++++ b/patches/xnu/27-miro-early-fb-l3-reserve.patch
+@@ -0,0 +1,15 @@
++diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
++--- a/osfmk/arm64/arm_vm_init.c
+++++ b/osfmk/arm64/arm_vm_init.c
++@@ -2280,4 +2280,10 @@
++ 	va_l1 = dynamic_memory_begin;
++ 	va_l1_end = va_l1 + ((2 + (mem_segments * 10)) << 20);
++-	va_l1_end += round_page(args->Video.v_height * args->Video.v_rowBytes);
+++	/* miro s36：真机 1440x3200 时 framebuffer 一块 18,432,000 B。8/10 号补丁
+++	 * 在 arm_vm_init 里已 ml_io_map 过一块（virtual_space_start 已前移），随后
+++	 * initialize_screen() 的 ml_io_map_unmappable 再要同样大的一块 —— 原式
+++	 * 只按一块预留（真机上限 32 MiB），第二块走到 32 MiB 边界时 L3 页表
+++	 * 不存在，pmap_pte 返回 NULL → panic("pmap_map_bd") @ pmap.c:1931。
+++	 * 按两块 + 4 MiB 余量预留。 */
+++	va_l1_end += (round_page(args->Video.v_height * args->Video.v_rowBytes) << 1) + (4 << 20);
++ 	va_l1_end = (va_l1_end + 0x00000000007FFFFFULL) & 0xFFFFFFFFFF800000ULL;
+diff --git a/patches/xnu/29-miro-iolog-to-screen.patch b/patches/xnu/29-miro-iolog-to-screen.patch
+new file mode 100644
+--- /dev/null
++++ b/patches/xnu/29-miro-iolog-to-screen.patch
+@@ -0,0 +1,28 @@
++diff --git a/iokit/Kernel/IOLib.cpp b/iokit/Kernel/IOLib.cpp
++--- a/iokit/Kernel/IOLib.cpp
+++++ b/iokit/Kernel/IOLib.cpp
++@@ -1514,6 +1514,16 @@ IOLogv(const char *format, va_list ap)
++ 	_IOLogv(format, ap, caller);
++ }
++ 
+++/* miro：IOLog 原先直走 console_printbuf_putc，不经过 printf.c 的屏幕钩子；
+++ * 在桥接层复用 miro_fb_putc，让 UFS/darwin 的 IOLog 也能在屏幕看到。 */
+++extern void miro_fb_putc(char c);
+++static void
+++miro_iolog_putc(int ch, void *arg)
+++{
+++	miro_fb_putc((char)ch);
+++	console_printbuf_putc(ch, arg);
+++}
+++
++ void
++ _IOLogv(const char *format, va_list ap, void *caller)
++ {
++@@ -1530,6 +1540,6 @@ _IOLogv(const char *format, va_list ap, void *caller)
++ #pragma clang diagnostic pop
++ 
++ 	if (!disable_iolog_serial_output) {
++-		__doprnt(format, ap2, console_printbuf_putc, &info_data, 16, TRUE);
+++		__doprnt(format, ap2, miro_iolog_putc, &info_data, 16, TRUE);
++ 		console_printbuf_clear(&info_data);
++ 	}
