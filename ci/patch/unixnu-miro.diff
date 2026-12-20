@@ -1654,6 +1654,158 @@ index 0000000..0bb7705
 + }
 + STARTUP(KPRINTF, STARTUP_RANK_FIRST, PE_init_kprintf);
 + 
+diff --git a/patches/xnu/31-miro-darwin7-diag.patch b/patches/xnu/31-miro-darwin7-diag.patch
+new file mode 100644
+index 0000000..6dd273b
+--- /dev/null
++++ b/patches/xnu/31-miro-darwin7-diag.patch
+@@ -0,0 +1,146 @@
++diff --git a/osfmk/kern/kalloc.c b/osfmk/kern/kalloc.c
++index 74b028f..1687371 100644
++--- a/osfmk/kern/kalloc.c
+++++ b/osfmk/kern/kalloc.c
++@@ -530,6 +530,29 @@ __startup_data
++ static kalloc_type_views_t *kt_buffer = NULL;
++ __startup_data
++ static uint64_t kt_count;
+++
+++/* miro darwin7 diagnostic: scan the scratch view array for pointers that
+++ * do not belong to __kalloc_var. */
+++__startup_func
+++static void
+++miro_kt_scan(const char *tag, uint64_t count)
+++{
+++	uint64_t i, bad = 0;
+++
+++	for (i = 0; i < count; i++) {
+++		vm_offset_t p = (vm_offset_t)kt_buffer[i].ktv_var;
+++		if (p < (vm_offset_t)kalloc_type_sec_start_var ||
+++		    p >= (vm_offset_t)kalloc_type_sec_end_var) {
+++			printf("\nMIRO KT %s BAD i=%lu p=%p\n", tag,
+++			    (unsigned long)i, (void *)p);
+++			if (++bad >= 8) {
+++				break;
+++			}
+++		}
+++	}
+++	printf("\nMIRO KT %s n=%lu bad=%lu\n", tag, (unsigned long)count,
+++	    (unsigned long)bad);
+++}
++ __startup_data
++ uint32_t kalloc_type_hash_seed;
++ 
++@@ -613,6 +636,14 @@ kalloc_type_assign_zone_fixed(
++ 
++ 	while (cur < end) {
++ 		kalloc_type_view_t kt = *cur;
+++		if ((vm_offset_t)kt < (vm_offset_t)kalloc_type_sec_start_fixed ||
+++		    (vm_offset_t)kt >= (vm_offset_t)kalloc_type_sec_end_fixed) {
+++			printf("\nMIRO KTF OOB slot=%ld kt=%p\n",
+++			    (long)(((vm_offset_t)cur - (vm_offset_t)kt_buffer) /
+++			    sizeof(kalloc_type_views_t)), (void *)kt);
+++			cur++;
+++			continue;
+++		}
++ 		struct zone_view *zv = &kt->kt_zv;
++ 		zv->zv_zone = z;
++ 		kalloc_type_flags_t kt_flags = kt->kt_flags;
++@@ -680,6 +711,14 @@ kalloc_type_assign_zone_var(kalloc_type_var_view_t *cur,
++ 	struct kheap_info *cfg = &kalloc_type_heap_array[heap_idx];
++ 	while (cur < end) {
++ 		kalloc_type_var_view_t kt = *cur;
+++		if ((vm_offset_t)kt < (vm_offset_t)kalloc_type_sec_start_var ||
+++		    (vm_offset_t)kt >= (vm_offset_t)kalloc_type_sec_end_var) {
+++			printf("\nMIRO KTV OOB slot=%ld kt=%p\n",
+++			    (long)(((vm_offset_t)cur - (vm_offset_t)kt_buffer) /
+++			    sizeof(kalloc_type_views_t)), (void *)kt);
+++			cur++;
+++			continue;
+++		}
++ 		kt->kt_heap_start = cfg->kh_zstart;
++ 		kalloc_type_flags_t kt_flags = kt->kt_flags;
++ 
++@@ -1989,6 +2028,30 @@ kalloc_type_view_init_var(void)
++ 	 */
++ 	kt_count = kalloc_type_view_parse(KTV_VAR);
++ 	assert(kt_count < UINT32_MAX);
+++	{
+++		uint64_t miro_i, miro_dst = 0, miro_bad = 0;
+++
+++		for (miro_i = 0; miro_i < kt_count; miro_i++) {
+++			vm_offset_t miro_p = (vm_offset_t)kt_buffer[miro_i].ktv_var;
+++			if (miro_p >= (vm_offset_t)kalloc_type_sec_start_var &&
+++			    miro_p < (vm_offset_t)kalloc_type_sec_end_var) {
+++				kt_buffer[miro_dst++] = kt_buffer[miro_i];
+++			} else {
+++				printf("\nMIRO KTV PARSEBAD i=%lu p=%p\n",
+++				    (unsigned long)miro_i, (void *)miro_p);
+++				miro_bad++;
+++			}
+++		}
+++		if (miro_bad != 0) {
+++			printf("\nMIRO KTV compact n=%lu -> %lu bad=%lu\n",
+++			    (unsigned long)kt_count, (unsigned long)miro_dst,
+++			    (unsigned long)miro_bad);
+++			kt_count = miro_dst;
+++		} else {
+++			printf("\nMIRO KTV parse n=%lu ok buf=%p\n",
+++			    (unsigned long)kt_count, (void *)kt_buffer);
+++		}
+++	}
++ 
++ #if MACH_ASSERT
++ 	vm_size_t sig_slist_size = (size_t) kt_count * sizeof(uint32_t);
++@@ -2001,6 +2064,7 @@ kalloc_type_view_init_var(void)
++ 	 */
++ 	qsort(kt_buffer, (size_t) kt_count, sizeof(kalloc_type_var_view_t),
++ 	    kalloc_type_cmp_var);
+++	miro_kt_scan("sorted", kt_count);
++ 
++ 	buf_start = kalloc_type_handle_parray_var();
++ 
++@@ -2027,6 +2091,7 @@ kalloc_type_view_init_var(void)
++ 	 */
++ 	shuffle_buf[flex_heap_count] = split_heap;
++ 	split_heap += (fixed_heaps + 1);
+++	miro_kt_scan("preassign", kt_count);
++ 
++ 	for (uint32_t i = 1; i <= unique_sig; i++) {
++ 		uint32_t heap_id = shuffle_buf[i % (flex_heap_count + 1)] +
++@@ -2063,27 +2128,34 @@ kalloc_init(void)
++ 
++ 	kmem_alloc(kernel_map, (vm_offset_t *)&kt_buffer, kt_scratch_size,
++ 	    KMA_NOFAIL | KMA_ZERO | KMA_KOBJECT, VM_KERN_MEMORY_KALLOC);
+++	printf("\nMIRO KINIT buf=%p size=%lu\n", (void *)kt_buffer,
+++	    (unsigned long)kt_scratch_size);
++ 
++ 	/*
++ 	 * Handle fixed size views
++ 	 */
++ 	kalloc_type_view_init_fixed();
+++	printf("\nMIRO KINIT fixed done\n");
++ 
++ 	/*
++ 	 * Reset
++ 	 */
++ 	bzero(kt_buffer, kt_scratch_size);
++ 	kt_count = max_count;
+++	printf("\nMIRO KINIT zeroed\n");
++ 
++ 	/*
++ 	 * Handle variable size views
++ 	 */
++ 	kalloc_type_view_init_var();
+++	miro_kt_scan("postvar", kt_count);
+++	printf("\nMIRO KINIT before free\n");
++ 
++ 	/*
++ 	 * Free resources used
++ 	 */
++ 	kmem_free(kernel_map, (vm_offset_t) kt_buffer, kt_scratch_size);
+++	printf("\nMIRO KINIT freed\n");
++ }
++ STARTUP(ZALLOC, STARTUP_RANK_THIRD, kalloc_init);
++ 
 diff --git a/patches/xnu/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 similarity index 100%
 rename from patches/xnu/01-amfi-bringup-guards.patch
@@ -1695,10 +1847,10 @@ similarity index 100%
 rename from patches/xnu/05-launchd-job-policy.patch
 rename to patches/xnu/disabled/05-launchd-job-policy.patch
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..d68ffe5 100644
+index d24a9f8..611f8e4 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,15 @@
+@@ -1,8 +1,16 @@
 -# Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -1719,6 +1871,7 @@ index d24a9f8..d68ffe5 100644
 +27-miro-early-fb-l3-reserve.patch
 +29-miro-iolog-to-screen.patch
 +30-miro-darwin6-diag.patch
++31-miro-darwin7-diag.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
