@@ -690,7 +690,7 @@ index b7812a6..27b5cab 100644
   int thrown=0;
   while(scanned<(160ull<<20) && (best<2 || !thrown)) {
 diff --git a/package/BootLog.c b/package/BootLog.c
-index 7bb7262..a415615 100644
+index 7bb7262..7588b36 100644
 --- a/package/BootLog.c
 +++ b/package/BootLog.c
 @@ -6,6 +6,7 @@
@@ -701,7 +701,7 @@ index 7bb7262..a415615 100644
  #include <kern/thread.h>
  #include <kern/clock.h>
  #include <string.h>
-@@ -219,4 +220,184 @@ void boot_log_start(void)
+@@ -219,4 +220,201 @@ void boot_log_start(void)
    }
    if (&native_ufs_log_probe) native_ufs_log_probe(0xE2, "writer entering");
    boot_log_writer_impl(0);
@@ -765,6 +765,20 @@ index 7bb7262..a415615 100644
 +  for (unsigned y = MIRO_FB_CELL_H * miro_fb_scale * 10; y < height; ++y)
 +    for (unsigned x = 0; x < width; ++x)
 +      *(volatile uint32_t *)(miro_fb_frame + (uintptr_t)y * stride + (uintptr_t)x * 4) = 0;
++  __asm__ volatile("dsb sy" ::: "memory");
++}
++
++static void
++miro_fb_reset(void)
++{
++  if (!miro_fb_frame) return;
++  for (unsigned y = MIRO_FB_CELL_H * miro_fb_scale * 10; y < miro_fb_height; ++y) {
++    volatile uint32_t *row = (volatile uint32_t *)(miro_fb_frame +
++        (uintptr_t)y * miro_fb_stride);
++    for (unsigned x = 0; x < miro_fb_width; ++x) row[x] = 0;
++  }
++  miro_fb_row = 10;
++  miro_fb_col = 0;
 +  __asm__ volatile("dsb sy" ::: "memory");
 +}
 +
@@ -873,6 +887,9 @@ index 7bb7262..a415615 100644
 +  if (!miro_fb_frame || !fmt) return;
 +  if (__atomic_exchange_n(&miro_panic_pre_used, 1, __ATOMIC_ACQ_REL)) return;
 +
++  /* darwin8: clear the console and start at row 10 so the whole expanded
++   * panic body (registers + x0..x28) fits on screen. */
++  miro_fb_reset();
 +  miro_fb_putc('\n');
 +  for (i = 0; tag[i]; ++i) miro_fb_putc(tag[i]);
 +  for (i = 0; i < 300 && fmt[i]; ++i) miro_fb_putc(fmt[i]);
