@@ -729,7 +729,7 @@ index b7812a6..27b5cab 100644
   int thrown=0;
   while(scanned<(160ull<<20) && (best<2 || !thrown)) {
 diff --git a/package/BootLog.c b/package/BootLog.c
-index 7bb7262..7588b36 100644
+index 7bb7262..3551249 100644
 --- a/package/BootLog.c
 +++ b/package/BootLog.c
 @@ -6,6 +6,7 @@
@@ -740,7 +740,36 @@ index 7bb7262..7588b36 100644
  #include <kern/thread.h>
  #include <kern/clock.h>
  #include <string.h>
-@@ -219,4 +220,201 @@ void boot_log_start(void)
+@@ -29,12 +30,7 @@ extern unsigned long vm_kernel_slide;
+ extern char boot_process_rows[10][120];
+ extern void boot_process_snapshot(void);
+ extern void boot_process_capture(void);
+-extern volatile uint64_t native_data_persist_state __attribute__((weak_import));
+-extern volatile uint64_t native_data_persist_pages __attribute__((weak_import));
+-extern volatile uint64_t native_data_persist_loaded __attribute__((weak_import));
+-extern volatile uint64_t native_data_persist_writes __attribute__((weak_import));
+-extern volatile uint64_t native_data_persist_errors __attribute__((weak_import));
+-extern volatile uint64_t native_data_persist_first_lba __attribute__((weak_import));
++/* darwin9: RamBlock (native_data_persist_*) is not linked; omit the Data store rows. */
+ 
+ // The kernel message buffer (bsd/sys/msgbuf.h); only these leading fields are read.
+ struct boot_log_msgbuf {int msg_magic, msg_size, msg_bufx, msg_bufr; char *msg_bufc;};
+@@ -117,14 +113,6 @@ static void compose(char *out, unsigned bytes, unsigned round, unsigned now)
+   }
+   snprintf(line, sizeof line, "miro-log round %u t=%us slide=0x%lx", round, now, vm_kernel_slide);
+   if (at + 161 <= bytes) { memcpy(out + at, line, 160); at += 161; }
+-  snprintf(line, sizeof line, "Data store state=%llu pages=%llu loaded=%llu writes=%llu errors=%llu first=%llu",
+-      &native_data_persist_state ? native_data_persist_state : 0,
+-      &native_data_persist_pages ? native_data_persist_pages : 0,
+-      &native_data_persist_loaded ? native_data_persist_loaded : 0,
+-      &native_data_persist_writes ? native_data_persist_writes : 0,
+-      &native_data_persist_errors ? native_data_persist_errors : 0,
+-      &native_data_persist_first_lba ? native_data_persist_first_lba : 0);
+-  if (at + 161 <= bytes) { memcpy(out + at, line, 160); at += 161; }
+ }
+ 
+ static void boot_log_writer_impl(int in_thread);
+@@ -219,4 +207,201 @@ void boot_log_start(void)
    }
    if (&native_ufs_log_probe) native_ufs_log_probe(0xE2, "writer entering");
    boot_log_writer_impl(0);
