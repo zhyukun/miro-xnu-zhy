@@ -1,20 +1,21 @@
 diff --git a/board.toml b/board.toml
-index a253b5a..723739f 100644
+index a253b5a..7bbbf23 100644
 --- a/board.toml
 +++ b/board.toml
-@@ -22,7 +22,10 @@ example = false
+@@ -22,7 +22,11 @@ example = false
  # VirtioMmioConsole) are generic components kept for later subsystems; the
  # sheng-only GPU and touch checkouts were removed with the board fork.
  # porting.toml records each area.
 -include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "MiroUfs", "RamBlock", "XnuPrelink", "DarwinBoot"]
 +# darwin9: SoftwareAES (NativeAES) subclasses the original prelinked IOAESAccelerator and
 +# is bound to the original kernelcache addresses; --skip-prelink has no such mapping, so
-+# leaving it force-loaded panics OSMetaClass::postModLoad. Drop the component for RAM boot.
-+include = ["ArmDTPlatform", "ArmCpu", "MiroUfs", "RamBlock", "XnuPrelink", "DarwinBoot"]
++# leaving it force-loaded panics OSMetaClass::postModLoad. RamBlock is gated on the same
++# AES/storage prelink closure and is not needed for the NativeUfs root-window boot.
++include = ["ArmDTPlatform", "ArmCpu", "MiroUfs", "XnuPrelink", "DarwinBoot"]
  
  [userdata]
  # GPT entry "linux" on LUN 0 (sda35 after the table is rewritten). The
-@@ -51,14 +54,15 @@ archives = [
+@@ -51,15 +55,14 @@ archives = [
    "build-corecrypto-14.py --namespace",
    "component:ArmDTPlatform",
    "component:ArmCpu",
@@ -23,17 +24,18 @@ index a253b5a..723739f 100644
    "build-libpthread-kernel.py",
    "build-storage-classes.py",
    "component:MiroUfs",
-   "component:RamBlock",
+-  "component:RamBlock",
  "build-miro-platform-power.py",
 -  "build-storage-kext-bindings.py --component MiroUfs",
+-  "build-miro-ram-block.py",
 +  # 首启里程碑（纯 RAM、无 IPSW kernelcache）先跳过 kex-binding 重绑定：
 +  # 该步骤要读 prelinked IOStorageFamily 的 vtable，CI 上没有 kernelcache。
 +  # 代价是 MiroUfs 用 build-storage-classes.py 编进来的基类，运行期可能出现
 +  # 重复 OSMetaClass，进系统前必须补回这一步。
-   "build-miro-ram-block.py",
    "build-miro-boot-log.py",
  ]
-@@ -158,9 +162,12 @@ timeout = 30
+ 
+@@ -158,9 +161,12 @@ timeout = 30
  # 16 regions, which the ADT cannot express, so 2 GiB from 0x80000000 stays the
  # conservative first-boot value.
  dram_size = "0x80000000"
@@ -48,7 +50,7 @@ index a253b5a..723739f 100644
  # Stage 2.5: paint a band at the isb right after msr sctlr_el1.
  entry_probe_after_mmu_band = true
  # Stage 3 waits by iteration count (cntpct may be trapped on this firmware).
-@@ -178,6 +185,8 @@ kernel_args = [
+@@ -178,6 +184,8 @@ kernel_args = [
    "boot-progress=2",
    "armcpu-diagnostics=1",
    "native-ufs-root=1",
@@ -57,7 +59,7 @@ index a253b5a..723739f 100644
    "native-ufs-diagnostics=1",
    "-no_slto_panic",
    "sheng-pmgr=2",
-@@ -188,9 +197,9 @@ kernel_args = [
+@@ -188,9 +196,9 @@ kernel_args = [
    # On 2026-10-29 a window aimed at the tail of userdata destroyed live filesystem data; the log window is the narrower,
    # reversible half, and the user approved writing the partition for it on 2026-11-03.
    "miro-log=1",
@@ -70,7 +72,7 @@ index a253b5a..723739f 100644
    "-apfs_shared_datavolume",
    "panic_on_crash_disabled=1",
    "ml-timeout-lock-panic-scale=40",
-@@ -233,7 +242,8 @@ chip_id = "208"
+@@ -233,7 +241,8 @@ chip_id = "208"
  owned_memory_size = "0x10000000"
  # UUID of the root volume, read out of the OS image the "linux" partition
  # carries (APSB superblock at 0x3e1c400 of 044-76040-038.dmg).
@@ -81,7 +83,7 @@ index a253b5a..723739f 100644
  unique_chip_id = "required"
  
 diff --git a/configs/miro_defconfig b/configs/miro_defconfig
-index 929716a..a88ab49 100644
+index 929716a..41eb30c 100644
 --- a/configs/miro_defconfig
 +++ b/configs/miro_defconfig
 @@ -36,7 +36,9 @@ CONFIG_XNU_NATIVE_UFS=y
@@ -95,7 +97,14 @@ index 929716a..a88ab49 100644
  # The trust cache runtime is off. The port patch native-trust-cache-runtime.patch compiles
  # trust_cache_runtime_init() into the boot only when XNU_NATIVE_TRUST_CACHE is 1, and that function
  # panics with "amfi interface not available" (bsd/kern/kern_trustcache.c) when no AMFI has published
-@@ -69,7 +71,7 @@ CONFIG_XNU_NATIVE_RAM_BLOCK=y
+@@ -65,11 +67,13 @@ CONFIG_XNU_DT_PANIC_REGION=y
+ # Offline owner cache mount: mount the SystemOS cryptex volume and point launchd's dyld at its shared
+ # cache. This is the bring-up substitution for the AMFI-gated cryptex mount; the transport reports the
+ # volume as authorized (no signature policy). The UUID is the SystemOS APFS volume UUID of 21H461.
+-CONFIG_XNU_NATIVE_RAM_BLOCK=y
++# darwin9: NativeRamBlock is gated on the original storage/AES prelink closure; skip it
++# for this RAM boot, keeping only the NativeUfs root-window path.
++CONFIG_XNU_NATIVE_RAM_BLOCK=n
  CONFIG_XNU_MIRO_BOOT_LOG=y
  CONFIG_XNU_OWNER_DATA_MOUNT=y
  CONFIG_XNU_OWNER_BOOT_MANIFEST=y
