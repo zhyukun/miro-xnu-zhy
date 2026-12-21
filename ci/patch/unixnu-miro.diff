@@ -1,8 +1,27 @@
 diff --git a/board.toml b/board.toml
-index a253b5a..7f4c8b9 100644
+index a253b5a..723739f 100644
 --- a/board.toml
 +++ b/board.toml
-@@ -58,7 +58,10 @@ archives = [
+@@ -22,7 +22,10 @@ example = false
+ # VirtioMmioConsole) are generic components kept for later subsystems; the
+ # sheng-only GPU and touch checkouts were removed with the board fork.
+ # porting.toml records each area.
+-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "MiroUfs", "RamBlock", "XnuPrelink", "DarwinBoot"]
++# darwin9: SoftwareAES (NativeAES) subclasses the original prelinked IOAESAccelerator and
++# is bound to the original kernelcache addresses; --skip-prelink has no such mapping, so
++# leaving it force-loaded panics OSMetaClass::postModLoad. Drop the component for RAM boot.
++include = ["ArmDTPlatform", "ArmCpu", "MiroUfs", "RamBlock", "XnuPrelink", "DarwinBoot"]
+ 
+ [userdata]
+ # GPT entry "linux" on LUN 0 (sda35 after the table is rewritten). The
+@@ -51,14 +54,15 @@ archives = [
+   "build-corecrypto-14.py --namespace",
+   "component:ArmDTPlatform",
+   "component:ArmCpu",
+-  "component:SoftwareAES",
+-  "build-software-aes-bindings.py",
+   "build-libpthread-kernel.py",
+   "build-storage-classes.py",
    "component:MiroUfs",
    "component:RamBlock",
  "build-miro-platform-power.py",
@@ -14,7 +33,7 @@ index a253b5a..7f4c8b9 100644
    "build-miro-ram-block.py",
    "build-miro-boot-log.py",
  ]
-@@ -158,9 +161,12 @@ timeout = 30
+@@ -158,9 +162,12 @@ timeout = 30
  # 16 regions, which the ADT cannot express, so 2 GiB from 0x80000000 stays the
  # conservative first-boot value.
  dram_size = "0x80000000"
@@ -29,7 +48,7 @@ index a253b5a..7f4c8b9 100644
  # Stage 2.5: paint a band at the isb right after msr sctlr_el1.
  entry_probe_after_mmu_band = true
  # Stage 3 waits by iteration count (cntpct may be trapped on this firmware).
-@@ -178,6 +184,8 @@ kernel_args = [
+@@ -178,6 +185,8 @@ kernel_args = [
    "boot-progress=2",
    "armcpu-diagnostics=1",
    "native-ufs-root=1",
@@ -38,7 +57,7 @@ index a253b5a..7f4c8b9 100644
    "native-ufs-diagnostics=1",
    "-no_slto_panic",
    "sheng-pmgr=2",
-@@ -188,9 +196,9 @@ kernel_args = [
+@@ -188,9 +197,9 @@ kernel_args = [
    # On 2026-10-29 a window aimed at the tail of userdata destroyed live filesystem data; the log window is the narrower,
    # reversible half, and the user approved writing the partition for it on 2026-11-03.
    "miro-log=1",
@@ -51,7 +70,7 @@ index a253b5a..7f4c8b9 100644
    "-apfs_shared_datavolume",
    "panic_on_crash_disabled=1",
    "ml-timeout-lock-panic-scale=40",
-@@ -233,7 +241,8 @@ chip_id = "208"
+@@ -233,7 +242,8 @@ chip_id = "208"
  owned_memory_size = "0x10000000"
  # UUID of the root volume, read out of the OS image the "linux" partition
  # carries (APSB superblock at 0x3e1c400 of 044-76040-038.dmg).
@@ -62,10 +81,21 @@ index a253b5a..7f4c8b9 100644
  unique_chip_id = "required"
  
 diff --git a/configs/miro_defconfig b/configs/miro_defconfig
-index 929716a..dd85841 100644
+index 929716a..a88ab49 100644
 --- a/configs/miro_defconfig
 +++ b/configs/miro_defconfig
-@@ -69,7 +69,7 @@ CONFIG_XNU_NATIVE_RAM_BLOCK=y
+@@ -36,7 +36,9 @@ CONFIG_XNU_NATIVE_UFS=y
+ # The board's own transport archive; build-xnu-4k-baseline.sh honours this override instead of the
+ # upstream ShengUfs path its default names.
+ CONFIG_XNU_NATIVE_UFS_ARCHIVE="{tree}/build/miro-ufs/libMiroUfs.a"
+-CONFIG_XNU_NATIVE_AES=y
++# darwin9: NativeAES derives from original prelinked IOAESAccelerator, which is absent
++# with --skip-prelink; keep it off until the prelink closure or a standalone class exists.
++CONFIG_XNU_NATIVE_AES=n
+ # The trust cache runtime is off. The port patch native-trust-cache-runtime.patch compiles
+ # trust_cache_runtime_init() into the boot only when XNU_NATIVE_TRUST_CACHE is 1, and that function
+ # panics with "amfi interface not available" (bsd/kern/kern_trustcache.c) when no AMFI has published
+@@ -69,7 +71,7 @@ CONFIG_XNU_NATIVE_RAM_BLOCK=y
  CONFIG_XNU_MIRO_BOOT_LOG=y
  CONFIG_XNU_OWNER_DATA_MOUNT=y
  CONFIG_XNU_OWNER_BOOT_MANIFEST=y
