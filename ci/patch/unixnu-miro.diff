@@ -2232,6 +2232,56 @@ index 0000000..fd5a9e7
 + #endif
 + 
 + 
+diff --git a/patches/xnu/34-miro-skip-tc-runtime.patch b/patches/xnu/34-miro-skip-tc-runtime.patch
+new file mode 100644
+index 0000000..b1cbe5f
+--- /dev/null
++++ b/patches/xnu/34-miro-skip-tc-runtime.patch
+@@ -0,0 +1,44 @@
++diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
++index ccb385a..5b43373 100644
++--- a/bsd/kern/kern_trustcache.c
+++++ b/bsd/kern/kern_trustcache.c
++@@ -597,20 +597,27 @@ trust_cache_runtime_init(void)
++ 	 * structure instead of asserting on the missing bridge.
++ 	 */
++ 	if (img4if == NULL || amfi == NULL) {
++-		printf("miro: no AMFI/Image4 interface, trust cache runtime stays empty\n");
++-	} else if (amfi->TrustCache.version < 2) {
++-		panic("amfi interface is stale: %u", amfi->TrustCache.version);
++-	}
+++		/*
+++		 * miro bring-up variant: libTrustCache is an opaque archive here, so
+++		 * do not hand it a runtime it may try to bind against the missing
+++		 * AMFI bridge.  The structure stays zeroed.
+++		 */
+++		printf("miro: no AMFI/Image4 interface, trust cache runtime left zeroed\n");
+++	} else {
+++		if (amfi->TrustCache.version < 2) {
+++			panic("amfi interface is stale: %u", amfi->TrustCache.version);
+++		}
++ 
++-	trustCacheInitializeRuntime(
++-		trust_cache_rt,
++-		trust_cache_mut_rt,
++-		allow_second_static_cache,
++-		allow_engineering_caches,
++-		allow_legacy_caches,
++-		IMG4_RUNTIME_DEFAULT);
+++		trustCacheInitializeRuntime(
+++			trust_cache_rt,
+++			trust_cache_mut_rt,
+++			allow_second_static_cache,
+++			allow_engineering_caches,
+++			allow_legacy_caches,
+++			IMG4_RUNTIME_DEFAULT);
+++	}
++ 
++-	/* Initialize the read-write lock */
+++	/* The lock is needed either way: query_trust_cache() takes it. */
++ 	lck_rw_init(&trust_cache_rt_lock, &trust_cache_lck_grp, 0);
++ }
++ 
 diff --git a/patches/xnu/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 similarity index 100%
 rename from patches/xnu/01-amfi-bringup-guards.patch
@@ -2273,7 +2323,7 @@ similarity index 100%
 rename from patches/xnu/05-launchd-job-policy.patch
 rename to patches/xnu/disabled/05-launchd-job-policy.patch
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..a26ae13 100644
+index d24a9f8..e829250 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
 @@ -1,8 +1,18 @@
@@ -2299,7 +2349,7 @@ index d24a9f8..a26ae13 100644
 +30-miro-darwin6-diag.patch
 +31-miro-darwin7-diag.patch
 +32-miro-no-amfi-guards.patch
-+33-miro-startup-probes.patch
++34-miro-skip-tc-runtime.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
