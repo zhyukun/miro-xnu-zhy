@@ -2165,6 +2165,73 @@ index 0000000..cd5ab34
 + 	ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
 + 		proc,
 + 		entitlement,
+diff --git a/patches/xnu/33-miro-startup-probes.patch b/patches/xnu/33-miro-startup-probes.patch
+new file mode 100644
+index 0000000..fd5a9e7
+--- /dev/null
++++ b/patches/xnu/33-miro-startup-probes.patch
+@@ -0,0 +1,61 @@
++diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
++index 0125a33..59bd5f5 100644
++--- a/osfmk/kern/startup.c
+++++ b/osfmk/kern/startup.c
++@@ -802,8 +802,10 @@ kernel_bootstrap_thread(void)
++ 	vm_kernel_addrhash_salt_ext = early_random();
++ 
++ #ifdef  IOKIT
+++	kprintf("MIRO P1 iokit enter\n");
++ 	kernel_bootstrap_log("PE_init_iokit");
++ 	PE_init_iokit();
+++	kprintf("MIRO P1 iokit ok\n");
++ #endif
++ 
++ 	assert(ml_get_interrupts_enabled() == FALSE);
++@@ -812,7 +814,9 @@ kernel_bootstrap_thread(void)
++ 	 * Past this point, kernel subsystems that expect to operate with
++ 	 * interrupts or preemption enabled may begin enforcement.
++ 	 */
+++	kprintf("MIRO P2 earlyboot enter\n");
++ 	kernel_startup_initialize_upto(STARTUP_SUB_EARLY_BOOT);
+++	kprintf("MIRO P2 earlyboot ok\n");
++ 
++ #if SCHED_HYGIENE_DEBUG
++ 	// Reset interrupts masked timeout before we enable interrupts
++@@ -868,10 +872,14 @@ kernel_bootstrap_thread(void)
++ 	kernel_bootstrap_log("trust_cache_init");
++ 
++ 	/* Initialize the runtime for the trust cache interface */
+++	kprintf("MIRO P3 trustcache enter\n");
++ 	trust_cache_runtime_init();
+++	kprintf("MIRO P3 trustcache ok\n");
++ 
++ 	/* Load the static and engineering trust caches */
+++	kprintf("MIRO P4 static enter\n");
++ 	load_static_trust_cache();
+++	kprintf("MIRO P4 static ok\n");
++ 
++ 	kernel_startup_initialize_upto(STARTUP_SUB_LOCKDOWN);
++ 
++@@ -905,8 +913,10 @@ kernel_bootstrap_thread(void)
++ #endif /* CONFIG_XNUPOST */
++ 
++ #ifdef  IOKIT
+++	kprintf("MIRO P5 lockdown enter\n");
++ 	kernel_bootstrap_log("PE_lockdown_iokit");
++ 	PE_lockdown_iokit();
+++	kprintf("MIRO P5 lockdown ok\n");
++ #endif
++ 	/*
++ 	 * max_cpus must be nailed down by the time PE_lockdown_iokit() finishes,
++@@ -923,7 +933,9 @@ kernel_bootstrap_thread(void)
++ 	 *	Start the user bootstrap.
++ 	 */
++ #ifdef  MACH_BSD
+++	kprintf("MIRO P6 bsd enter\n");
++ 	bsd_init();
+++	kprintf("MIRO P6 bsd returned\n");
++ #endif
++ 
++ 
 diff --git a/patches/xnu/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 similarity index 100%
 rename from patches/xnu/01-amfi-bringup-guards.patch
@@ -2206,10 +2273,10 @@ similarity index 100%
 rename from patches/xnu/05-launchd-job-policy.patch
 rename to patches/xnu/disabled/05-launchd-job-policy.patch
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..909450e 100644
+index d24a9f8..a26ae13 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,17 @@
+@@ -1,8 +1,18 @@
 -# Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -2232,6 +2299,7 @@ index d24a9f8..909450e 100644
 +30-miro-darwin6-diag.patch
 +31-miro-darwin7-diag.patch
 +32-miro-no-amfi-guards.patch
++33-miro-startup-probes.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
