@@ -1893,7 +1893,7 @@ index 0000000..6dd273b
 + 
 diff --git a/patches/xnu/32-miro-no-amfi-guards.patch b/patches/xnu/32-miro-no-amfi-guards.patch
 new file mode 100644
-index 0000000..73e74df
+index 0000000..cd5ab34
 --- /dev/null
 +++ b/patches/xnu/32-miro-no-amfi-guards.patch
 @@ -0,0 +1,268 @@
@@ -2066,7 +2066,7 @@ index 0000000..73e74df
 + 		proc,
 + 		entitlement,
 +diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
-+index 2b49e3c..bcbdebc 100644
++index 2b49e3c..fe18595 100644
 +--- a/iokit/bsddev/IOKitBSDInit.cpp
 ++++ b/iokit/bsddev/IOKitBSDInit.cpp
 +@@ -1641,6 +1641,15 @@ IOTaskHasStringEntitlement(task_t task, const char *entitlement, const char *val
@@ -2127,7 +2127,7 @@ index 0000000..73e74df
 ++	 * rather than dereferencing a NULL interface.
 ++	 */
 ++	if (amfi == NULL) {
-++		return false;
+++		return NULL;
 ++	}
 ++
 + 	kern_return_t ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
