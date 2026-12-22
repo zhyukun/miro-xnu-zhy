@@ -1893,15 +1893,15 @@ index 0000000..6dd273b
 + 
 diff --git a/patches/xnu/32-miro-no-amfi-guards.patch b/patches/xnu/32-miro-no-amfi-guards.patch
 new file mode 100644
-index 0000000..d52413a
+index 0000000..73e74df
 --- /dev/null
 +++ b/patches/xnu/32-miro-no-amfi-guards.patch
 @@ -0,0 +1,268 @@
 +diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
-+index ffe7ce0..81d53b4 100644
++index 5bc65a1..cc83b65 100644
 +--- a/bsd/kern/bsd_init.c
 ++++ b/bsd/kern/bsd_init.c
-+@@ -940,8 +940,15 @@ bsd_init(void)
++@@ -1070,8 +1070,15 @@ bsd_init(void)
 + 		require_rootauth = !imageboot_desired();
 + #endif // CONFIG_IMAGEBOOT
 + #elif !XNU_TARGET_OS_OSX
@@ -1943,10 +1943,10 @@ index 0000000..d52413a
 + 	return amfi->OSEntitlements_asdict(csblob->csb_entitlements);
 + }
 +diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
-+index 2467b24..66d249e 100644
++index 20cda24..5c38994 100644
 +--- a/bsd/kern/kern_exec.c
 ++++ b/bsd/kern/kern_exec.c
-+@@ -1352,7 +1352,8 @@ imgact_setup_has_checked_allocations_entitlement(struct image_params *imgp, load
++@@ -1353,7 +1353,8 @@ imgact_setup_has_checked_allocations_entitlement(struct image_params *imgp, load
 + 	 */
 + 	if (load_result->platform_binary) {
 + #if KERN_AMFI_SUPPORTS_MTE >= 2
@@ -1956,7 +1956,7 @@ index 0000000..d52413a
 + 			EXEC_LOG("Binary checked-allocations enablement was denied by AMFI static list\n");
 + 			return EXEC_SECURITY_NOT_ENTITLED;
 + 		}
-+@@ -4187,6 +4188,7 @@ proc_apply_jit_and_vm_policies(struct image_params *imgp, proc_t p, task_t task)
++@@ -4190,6 +4191,7 @@ proc_apply_jit_and_vm_policies(struct image_params *imgp, proc_t p, task_t task)
 + 
 + #if KERN_AMFI_SUPPORTS_MTE
 + 		if (get_lockdown_mode_state() == 0 &&
@@ -1980,10 +1980,10 @@ index 0000000..d52413a
 + 			start = (void*)xmlblob;
 + 			length = (size_t)ntohl(xmlblob->length);
 +diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
-+index 4b1e8a9..083b8ef 100644
++index 2d28e41..ccb385a 100644
 +--- a/bsd/kern/kern_trustcache.c
 ++++ b/bsd/kern/kern_trustcache.c
-+@@ -579,14 +579,17 @@ trust_cache_runtime_init(void)
++@@ -587,14 +587,17 @@ trust_cache_runtime_init(void)
 + 	allow_legacy_caches = true;
 + #endif
 + 
@@ -2010,19 +2010,19 @@ index 0000000..d52413a
 + 		panic("amfi interface is stale: %u", amfi->TrustCache.version);
 + 	}
 +diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
-+index 79bf0cb..7950613 100644
++index 8ae337d..c3ffc1d 100644
 +--- a/bsd/kern/ubc_subr.c
 ++++ b/bsd/kern/ubc_subr.c
-+@@ -3954,7 +3954,7 @@ ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob)
-+ static void
-+ cs_blob_cleanup(struct cs_blob *blob)
-+ {
++@@ -3968,7 +3968,7 @@ cs_blob_cleanup(struct cs_blob *blob)
++ 		blob->csb_native4k_hashes_size = 0;
++ 		blob->csb_native4k_hash_count = 0;
++ 	}
 +-	if (blob->csb_entitlements != NULL) {
 ++	if (amfi != NULL && blob->csb_entitlements != NULL) {
 + 		amfi->OSEntitlements_invalidate(blob->csb_entitlements);
 + 		osobject_release(blob->csb_entitlements);
 + 		blob->csb_entitlements = NULL;
-+@@ -4446,6 +4446,10 @@ accelerate_entitlement_queries(
++@@ -4460,6 +4460,10 @@ accelerate_entitlement_queries(
 + 
 + 	/* Adjust the OSEntitlements context with AMFI */
 + 	if (ret == KERN_SUCCESS) {
@@ -2033,7 +2033,7 @@ index 0000000..d52413a
 + 		if (amfi->OSEntitlements.adjustContext != NULL) {
 + 			ret = amfi->OSEntitlements.adjustContext(cs_blob->csb_entitlements, cs_blob, ce_ctx);
 + 		} else {
-+@@ -4484,6 +4488,11 @@ accelerate_entitlement_queries(
++@@ -4498,6 +4502,11 @@ accelerate_entitlement_queries(
 + 	 */
 + 	assert(ret == KERN_NOT_SUPPORTED);
 + 
@@ -2046,7 +2046,7 @@ index 0000000..d52413a
 + 		ret = amfi->OSEntitlements.adjustContext(cs_blob->csb_entitlements, cs_blob, NULL);
 + 	} else {
 +diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
-+index e3c0911..8a363df 100644
++index 0d9c70a..c042db6 100644
 +--- a/iokit/Kernel/IOUserClient.cpp
 ++++ b/iokit/Kernel/IOUserClient.cpp
 +@@ -1591,6 +1591,15 @@ IOUserClient::copyClientEntitlement( task_t task,
@@ -2066,10 +2066,10 @@ index 0000000..d52413a
 + 		proc,
 + 		entitlement,
 +diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
-+index 2bbd161..eba1bf5 100644
++index 2b49e3c..bcbdebc 100644
 +--- a/iokit/bsddev/IOKitBSDInit.cpp
 ++++ b/iokit/bsddev/IOKitBSDInit.cpp
-+@@ -1578,6 +1578,15 @@ IOTaskHasStringEntitlement(task_t task, const char *entitlement, const char *val
++@@ -1641,6 +1641,15 @@ IOTaskHasStringEntitlement(task_t task, const char *entitlement, const char *val
 + 		return false;
 + 	}
 + 
@@ -2085,7 +2085,7 @@ index 0000000..d52413a
 + 	kern_return_t ret = amfi->OSEntitlements.queryEntitlementStringWithProc(
 + 		proc,
 + 		entitlement,
-+@@ -1621,6 +1630,15 @@ IOTaskHasEntitlement(task_t task, const char *entitlement)
++@@ -1684,6 +1693,15 @@ IOTaskHasEntitlement(task_t task, const char *entitlement)
 + 		return false;
 + 	}
 + 
@@ -2101,7 +2101,7 @@ index 0000000..d52413a
 + 	kern_return_t ret = amfi->OSEntitlements.queryEntitlementBooleanWithProc(
 + 		proc,
 + 		entitlement);
-+@@ -1651,6 +1669,15 @@ IOTaskGetIntegerEntitlement(task_t task, const char *entitlement, uint64_t *valu
++@@ -1714,6 +1732,15 @@ IOTaskGetIntegerEntitlement(task_t task, const char *entitlement, uint64_t *valu
 + 		return false;
 + 	}
 + 
@@ -2117,7 +2117,7 @@ index 0000000..d52413a
 + 	kern_return_t ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
 + 		proc,
 + 		entitlement,
-+@@ -1701,6 +1728,15 @@ IOTaskGetEntitlement(task_t task, const char *entitlement)
++@@ -1764,6 +1791,15 @@ IOTaskGetEntitlement(task_t task, const char *entitlement)
 + 		return NULL;
 + 	}
 + 
@@ -2127,13 +2127,13 @@ index 0000000..d52413a
 ++	 * rather than dereferencing a NULL interface.
 ++	 */
 ++	if (amfi == NULL) {
-++		return NULL;
+++		return false;
 ++	}
 ++
 + 	kern_return_t ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
 + 		proc,
 + 		entitlement,
-+@@ -1740,6 +1776,15 @@ IOTaskHasEntitlementAsBooleanOrObject(task_t task, const char *entitlement)
++@@ -1803,6 +1839,15 @@ IOTaskHasEntitlementAsBooleanOrObject(task_t task, const char *entitlement)
 + 		return false;
 + 	}
 + 
@@ -2149,7 +2149,7 @@ index 0000000..d52413a
 + 	kern_return_t ret = amfi->OSEntitlements.queryEntitlementBooleanWithProc(
 + 		proc,
 + 		entitlement);
-+@@ -1749,6 +1794,15 @@ IOTaskHasEntitlementAsBooleanOrObject(task_t task, const char *entitlement)
++@@ -1812,6 +1857,15 @@ IOTaskHasEntitlementAsBooleanOrObject(task_t task, const char *entitlement)
 + 
 + 	/* Check for the presence of an object */
 + 	void *entitlement_object = NULL;
