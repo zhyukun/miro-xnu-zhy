@@ -2299,15 +2299,15 @@ index 0000000..b1cbe5f
 + 
 diff --git a/patches/xnu/35-miro-fips-postdiag.patch b/patches/xnu/35-miro-fips-postdiag.patch
 new file mode 100644
-index 0000000..6f2fd30
+index 0000000..78510f0
 --- /dev/null
 +++ b/patches/xnu/35-miro-fips-postdiag.patch
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,40 @@
 +diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
-+index 310719a..020d938 100644
++index 310719a..25c9b12 100644
 +--- a/osfmk/prng/prng_random.c
 ++++ b/osfmk/prng/prng_random.c
-+@@ -604,6 +604,28 @@ source_corecrypto14_bootstrap(void)
++@@ -604,6 +604,35 @@ source_corecrypto14_bootstrap(void)
 + 	if (PE_parse_boot_argn("fips_mode", &mode, sizeof(mode)) && mode != 0) {
 + 		panic("source corecrypto verification requires complete default POST");
 + 	}
@@ -2321,6 +2321,7 @@ index 0000000..6f2fd30
 ++		static const char miro_hexd[] = "0123456789abcdef";
 ++		static unsigned char miro_mac[32];
 ++		static char miro_hex[80];
+++		static volatile int miro_gate = 1;
 ++		int miro_rc = fipspost_get_hmac((const struct mach_header *)&_mh_execute_header,
 ++		    miro_mac, 0);
 ++		if (miro_rc != 0) {
@@ -2331,7 +2332,13 @@ index 0000000..6f2fd30
 ++			miro_hex[miro_i * 2 + 1] = miro_hexd[miro_mac[miro_i] & 0xf];
 ++		}
 ++		miro_hex[64] = 0;
-++		panic("MIRO POSTDIAG %s", miro_hex);
+++		/* volatile gate: an unconditional panic() is noreturn, so the compiler
+++		 * dead-stripped everything after it (corecrypto_kext_start, fipspost_post,
+++		 * __fips_hmacs). A volatile flag keeps the rest of the bootstrap reachable. */
+++		if (miro_gate) {
+++			miro_gate = 0;
+++			panic("MIRO POSTDIAG %s", miro_hex);
+++		}
 ++	}
 + 	kmod_info_t *original = source_corecrypto14_original();
 + 	if (original != NULL) {
