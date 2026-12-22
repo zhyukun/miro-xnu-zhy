@@ -2297,6 +2297,45 @@ index 0000000..b1cbe5f
 + 	lck_rw_init(&trust_cache_rt_lock, &trust_cache_lck_grp, 0);
 + }
 + 
+diff --git a/patches/xnu/35-miro-fips-postdiag.patch b/patches/xnu/35-miro-fips-postdiag.patch
+new file mode 100644
+index 0000000..6f2fd30
+--- /dev/null
++++ b/patches/xnu/35-miro-fips-postdiag.patch
+@@ -0,0 +1,33 @@
++diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
++index 310719a..020d938 100644
++--- a/osfmk/prng/prng_random.c
+++++ b/osfmk/prng/prng_random.c
++@@ -604,6 +604,28 @@ source_corecrypto14_bootstrap(void)
++ 	if (PE_parse_boot_argn("fips_mode", &mode, sizeof(mode)) && mode != 0) {
++ 		panic("source corecrypto verification requires complete default POST");
++ 	}
+++	{
+++		/* MIRO darwin14 diagnostic: reproduce fipspost_post_integrity step 1 here,
+++		 * before corecrypto_kext_start runs, and put the HMAC the kernel actually
+++		 * computes for the running __text into the panic text so it can be
+++		 * matched offline against candidate text images. */
+++		extern int fipspost_get_hmac(const struct mach_header *pmach_header,
+++		    unsigned char *result_buf, size_t max_offset);
+++		static const char miro_hexd[] = "0123456789abcdef";
+++		static unsigned char miro_mac[32];
+++		static char miro_hex[80];
+++		int miro_rc = fipspost_get_hmac((const struct mach_header *)&_mh_execute_header,
+++		    miro_mac, 0);
+++		if (miro_rc != 0) {
+++			panic("MIRO POSTDIAG get_hmac rc=%d", miro_rc);
+++		}
+++		for (unsigned miro_i = 0; miro_i < 32; miro_i++) {
+++			miro_hex[miro_i * 2] = miro_hexd[miro_mac[miro_i] >> 4];
+++			miro_hex[miro_i * 2 + 1] = miro_hexd[miro_mac[miro_i] & 0xf];
+++		}
+++		miro_hex[64] = 0;
+++		panic("MIRO POSTDIAG %s", miro_hex);
+++	}
++ 	kmod_info_t *original = source_corecrypto14_original();
++ 	if (original != NULL) {
++ 		source_corecrypto14_status = source_corecrypto14_start_once(original, NULL);
 diff --git a/patches/xnu/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 similarity index 100%
 rename from patches/xnu/01-amfi-bringup-guards.patch
@@ -2338,10 +2377,10 @@ similarity index 100%
 rename from patches/xnu/05-launchd-job-policy.patch
 rename to patches/xnu/disabled/05-launchd-job-policy.patch
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..a26ae13 100644
+index d24a9f8..8697491 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,18 @@
+@@ -1,8 +1,19 @@
 -# Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -2365,6 +2404,7 @@ index d24a9f8..a26ae13 100644
 +31-miro-darwin7-diag.patch
 +32-miro-no-amfi-guards.patch
 +33-miro-startup-probes.patch
++35-miro-fips-postdiag.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
