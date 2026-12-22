@@ -1891,6 +1891,280 @@ index 0000000..6dd273b
 + }
 + STARTUP(ZALLOC, STARTUP_RANK_THIRD, kalloc_init);
 + 
+diff --git a/patches/xnu/32-miro-no-amfi-guards.patch b/patches/xnu/32-miro-no-amfi-guards.patch
+new file mode 100644
+index 0000000..d52413a
+--- /dev/null
++++ b/patches/xnu/32-miro-no-amfi-guards.patch
+@@ -0,0 +1,268 @@
++diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
++index ffe7ce0..81d53b4 100644
++--- a/bsd/kern/bsd_init.c
+++++ b/bsd/kern/bsd_init.c
++@@ -940,8 +940,15 @@ bsd_init(void)
++ 		require_rootauth = !imageboot_desired();
++ #endif // CONFIG_IMAGEBOOT
++ #elif !XNU_TARGET_OS_OSX
++-		/* Non MacOS */
++-		require_rootauth = TRUE;
+++		/*
+++		 * miro: the root volume is the decrypted iOS 26 OS image, which
+++		 * carries no Apple seal and no owner manifest, so
+++		 * FSIOC_KERNEL_ROOTAUTH below can only fail and would panic every
+++		 * boot at the root mount.  This board runs with signature
+++		 * enforcement disabled (miro-no-cs boot arg), so do not require
+++		 * root authentication.
+++		 */
+++		require_rootauth = FALSE;
++ #endif // XNU_TARGET_OS_OSX && defined(__arm64__)
++ 
++ 		if (require_rootauth) {
++diff --git a/bsd/kern/kern_cs.c b/bsd/kern/kern_cs.c
++index c1c3929..16af2e7 100644
++--- a/bsd/kern/kern_cs.c
+++++ b/bsd/kern/kern_cs.c
++@@ -510,7 +510,7 @@ csblob_invalidate_flags(struct cs_blob *csblob)
++ 		csblob->csb_flags = updated_flags;
++ 	}
++ 
++-	if (csblob->csb_entitlements != NULL) {
+++	if (amfi != NULL && csblob->csb_entitlements != NULL) {
++ 		amfi->OSEntitlements_invalidate(csblob->csb_entitlements);
++ 	}
++ 
++@@ -790,7 +790,8 @@ csblob_entitlements_dictionary_copy(struct cs_blob *csblob)
++ 		return NULL;
++ 	}
++ 	if (!amfi) {
++-		panic("CoreEntitlements: missing AMFI bridge\n");
+++		/* miro: no AMFI kext is prelinked on this port (see board.toml). */
+++		return NULL;
++ 	}
++ 	return amfi->OSEntitlements_asdict(csblob->csb_entitlements);
++ }
++diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
++index 2467b24..66d249e 100644
++--- a/bsd/kern/kern_exec.c
+++++ b/bsd/kern/kern_exec.c
++@@ -1352,7 +1352,8 @@ imgact_setup_has_checked_allocations_entitlement(struct image_params *imgp, load
++ 	 */
++ 	if (load_result->platform_binary) {
++ #if KERN_AMFI_SUPPORTS_MTE >= 2
++-		if (__improbable(amfi->has_mte_opt_out && amfi->has_mte_opt_out(cs_blob))) {
+++		if (__improbable(amfi != NULL && amfi->has_mte_opt_out &&
+++		    amfi->has_mte_opt_out(cs_blob))) {
++ 			EXEC_LOG("Binary checked-allocations enablement was denied by AMFI static list\n");
++ 			return EXEC_SECURITY_NOT_ENTITLED;
++ 		}
++@@ -4187,6 +4188,7 @@ proc_apply_jit_and_vm_policies(struct image_params *imgp, proc_t p, task_t task)
++ 
++ #if KERN_AMFI_SUPPORTS_MTE
++ 		if (get_lockdown_mode_state() == 0 &&
+++		    amfi != NULL &&
++ 		    amfi->has_mte_soft_mode &&
++ 		    amfi->has_mte_soft_mode(p)) {
++ 			EXEC_LOG("AMFI says: enable soft-mode\n");
++diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
++index dfb3a45..e51cd0d 100644
++--- a/bsd/kern/kern_proc.c
+++++ b/bsd/kern/kern_proc.c
++@@ -3925,6 +3925,10 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
++ 			goto out;
++ 		}
++ 		CS_GenericBlob* xmlblob = NULL;
+++		if (amfi == NULL) {
+++			/* miro: no AMFI kext is prelinked on this port. */
+++			goto out;
+++		}
++ 		if (amfi->OSEntitlements_get_xml(osent, &xmlblob)) {
++ 			start = (void*)xmlblob;
++ 			length = (size_t)ntohl(xmlblob->length);
++diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
++index 4b1e8a9..083b8ef 100644
++--- a/bsd/kern/kern_trustcache.c
+++++ b/bsd/kern/kern_trustcache.c
++@@ -579,14 +579,17 @@ trust_cache_runtime_init(void)
++ 	allow_legacy_caches = true;
++ #endif
++ 
++-	/* Image4 interface needs to be available */
++-	if (img4if == NULL) {
++-		panic("image4 interface not available");
++-	}
++-
++-	/* AMFI interface needs to be available */
++-	if (amfi == NULL) {
++-		panic("amfi interface not available");
+++	/*
+++	 * miro: this board prelinks neither AMFI nor Image4 -- board.toml
+++	 * clears the early security initializer on purpose -- so neither
+++	 * interface is ever registered.  That is not fatal here: the ADT
+++	 * carries an empty TrustCache node and code signing is disabled, so
+++	 * there is no consumer for a runtime cache.  Initialise the (empty)
+++	 * runtime anyway so that any later query walks a well-formed
+++	 * structure instead of asserting on the missing bridge.
+++	 */
+++	if (img4if == NULL || amfi == NULL) {
+++		printf("miro: no AMFI/Image4 interface, trust cache runtime stays empty\n");
++ 	} else if (amfi->TrustCache.version < 2) {
++ 		panic("amfi interface is stale: %u", amfi->TrustCache.version);
++ 	}
++diff --git a/bsd/kern/ubc_subr.c b/bsd/kern/ubc_subr.c
++index 79bf0cb..7950613 100644
++--- a/bsd/kern/ubc_subr.c
+++++ b/bsd/kern/ubc_subr.c
++@@ -3954,7 +3954,7 @@ ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob)
++ static void
++ cs_blob_cleanup(struct cs_blob *blob)
++ {
++-	if (blob->csb_entitlements != NULL) {
+++	if (amfi != NULL && blob->csb_entitlements != NULL) {
++ 		amfi->OSEntitlements_invalidate(blob->csb_entitlements);
++ 		osobject_release(blob->csb_entitlements);
++ 		blob->csb_entitlements = NULL;
++@@ -4446,6 +4446,10 @@ accelerate_entitlement_queries(
++ 
++ 	/* Adjust the OSEntitlements context with AMFI */
++ 	if (ret == KERN_SUCCESS) {
+++		if (amfi == NULL) {
+++			/* miro: no AMFI bridge, nothing to adjust. */
+++			return 0;
+++		}
++ 		if (amfi->OSEntitlements.adjustContext != NULL) {
++ 			ret = amfi->OSEntitlements.adjustContext(cs_blob->csb_entitlements, cs_blob, ce_ctx);
++ 		} else {
++@@ -4484,6 +4488,11 @@ accelerate_entitlement_queries(
++ 	 */
++ 	assert(ret == KERN_NOT_SUPPORTED);
++ 
+++	if (amfi == NULL) {
+++		/* miro: no AMFI bridge, nothing to adjust. */
+++		return 0;
+++	}
+++
++ 	if (amfi->OSEntitlements.adjustContext != NULL) {
++ 		ret = amfi->OSEntitlements.adjustContext(cs_blob->csb_entitlements, cs_blob, NULL);
++ 	} else {
++diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
++index e3c0911..8a363df 100644
++--- a/iokit/Kernel/IOUserClient.cpp
+++++ b/iokit/Kernel/IOUserClient.cpp
++@@ -1591,6 +1591,15 @@ IOUserClient::copyClientEntitlement( task_t task,
++ 		return NULL;
++ 	}
++ 
+++	/*
+++	 * miro: this port prelinks no AMFI kext (see board.toml), so the
+++	 * entitlement bridge is never registered.  Report "no entitlement"
+++	 * rather than dereferencing a NULL interface.
+++	 */
+++	if (amfi == NULL) {
+++		return NULL;
+++	}
+++
++ 	kern_return_t ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
++ 		proc,
++ 		entitlement,
++diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
++index 2bbd161..eba1bf5 100644
++--- a/iokit/bsddev/IOKitBSDInit.cpp
+++++ b/iokit/bsddev/IOKitBSDInit.cpp
++@@ -1578,6 +1578,15 @@ IOTaskHasStringEntitlement(task_t task, const char *entitlement, const char *val
++ 		return false;
++ 	}
++ 
+++	/*
+++	 * miro: this port prelinks no AMFI kext (see board.toml), so the
+++	 * entitlement bridge is never registered.  Report "no entitlement"
+++	 * rather than dereferencing a NULL interface.
+++	 */
+++	if (amfi == NULL) {
+++		return false;
+++	}
+++
++ 	kern_return_t ret = amfi->OSEntitlements.queryEntitlementStringWithProc(
++ 		proc,
++ 		entitlement,
++@@ -1621,6 +1630,15 @@ IOTaskHasEntitlement(task_t task, const char *entitlement)
++ 		return false;
++ 	}
++ 
+++	/*
+++	 * miro: this port prelinks no AMFI kext (see board.toml), so the
+++	 * entitlement bridge is never registered.  Report "no entitlement"
+++	 * rather than dereferencing a NULL interface.
+++	 */
+++	if (amfi == NULL) {
+++		return false;
+++	}
+++
++ 	kern_return_t ret = amfi->OSEntitlements.queryEntitlementBooleanWithProc(
++ 		proc,
++ 		entitlement);
++@@ -1651,6 +1669,15 @@ IOTaskGetIntegerEntitlement(task_t task, const char *entitlement, uint64_t *valu
++ 		return false;
++ 	}
++ 
+++	/*
+++	 * miro: this port prelinks no AMFI kext (see board.toml), so the
+++	 * entitlement bridge is never registered.  Report "no entitlement"
+++	 * rather than dereferencing a NULL interface.
+++	 */
+++	if (amfi == NULL) {
+++		return false;
+++	}
+++
++ 	kern_return_t ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
++ 		proc,
++ 		entitlement,
++@@ -1701,6 +1728,15 @@ IOTaskGetEntitlement(task_t task, const char *entitlement)
++ 		return NULL;
++ 	}
++ 
+++	/*
+++	 * miro: this port prelinks no AMFI kext (see board.toml), so the
+++	 * entitlement bridge is never registered.  Report "no entitlement"
+++	 * rather than dereferencing a NULL interface.
+++	 */
+++	if (amfi == NULL) {
+++		return NULL;
+++	}
+++
++ 	kern_return_t ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
++ 		proc,
++ 		entitlement,
++@@ -1740,6 +1776,15 @@ IOTaskHasEntitlementAsBooleanOrObject(task_t task, const char *entitlement)
++ 		return false;
++ 	}
++ 
+++	/*
+++	 * miro: this port prelinks no AMFI kext (see board.toml), so the
+++	 * entitlement bridge is never registered.  Report "no entitlement"
+++	 * rather than dereferencing a NULL interface.
+++	 */
+++	if (amfi == NULL) {
+++		return false;
+++	}
+++
++ 	kern_return_t ret = amfi->OSEntitlements.queryEntitlementBooleanWithProc(
++ 		proc,
++ 		entitlement);
++@@ -1749,6 +1794,15 @@ IOTaskHasEntitlementAsBooleanOrObject(task_t task, const char *entitlement)
++ 
++ 	/* Check for the presence of an object */
++ 	void *entitlement_object = NULL;
+++	/*
+++	 * miro: this port prelinks no AMFI kext (see board.toml), so the
+++	 * entitlement bridge is never registered.  Report "no entitlement"
+++	 * rather than dereferencing a NULL interface.
+++	 */
+++	if (amfi == NULL) {
+++		return false;
+++	}
+++
++ 	ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
++ 		proc,
++ 		entitlement,
 diff --git a/patches/xnu/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 similarity index 100%
 rename from patches/xnu/01-amfi-bringup-guards.patch
@@ -1932,10 +2206,10 @@ similarity index 100%
 rename from patches/xnu/05-launchd-job-policy.patch
 rename to patches/xnu/disabled/05-launchd-job-policy.patch
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..611f8e4 100644
+index d24a9f8..909450e 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,16 @@
+@@ -1,8 +1,17 @@
 -# Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -1957,6 +2231,7 @@ index d24a9f8..611f8e4 100644
 +29-miro-iolog-to-screen.patch
 +30-miro-darwin6-diag.patch
 +31-miro-darwin7-diag.patch
++32-miro-no-amfi-guards.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
