@@ -212,8 +212,9 @@ mkdir -p "$STUB_DIR"
 cat > "$STUB_DIR/miro_stubs.c" <<'STUBEOF'
 typedef struct kmod_info kmod_info_t;
 typedef struct OSMetaClass OSMetaClass;
-kmod_info_t *source_corecrypto14_original(void) { return 0; }
-int source_corecrypto14_start_once(kmod_info_t *module, void *data) { (void)module; (void)data; return 5; }
+/* darwin13: source crypto mode — prng_random.o now defines source_corecrypto14_original
+   and source_corecrypto14_start_once (XNU_SOURCE_CORECRYPTO14, CRYPTO_BOOTSTRAP=source),
+   so the stub must not define them again (duplicate symbols in one object). */
 int sheng_pmgr_run(void) { return 0; }
 void *sheng_original_pmgr_nub_create(void) { return 0; }
 int sheng_original_pmgr_nub_read(void *a, void *b, void *c, void *d) { (void)a; (void)b; (void)c; (void)d; return -1; }

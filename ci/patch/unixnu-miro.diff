@@ -83,7 +83,7 @@ index a253b5a..7bbbf23 100644
  unique_chip_id = "required"
  
 diff --git a/configs/miro_defconfig b/configs/miro_defconfig
-index 929716a..41eb30c 100644
+index 929716a..4c16fcd 100644
 --- a/configs/miro_defconfig
 +++ b/configs/miro_defconfig
 @@ -36,7 +36,9 @@ CONFIG_XNU_NATIVE_UFS=y
@@ -113,6 +113,21 @@ index 929716a..41eb30c 100644
  CONFIG_XNU_OWNER_CACHE_MOUNT=y
  CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="8846FE78-2910-4297-AF97-D59BB6F8FC16"
  # Union composition: mount the SystemOS cryptex over / so dyld's first search path
+@@ -79,7 +83,13 @@ CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="8846FE78-2910-4297-AF97-D59BB6F8FC16"
+ CONFIG_XNU_OWNER_CACHE_STARTUP=y
+ CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+ 
+-CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
++# darwin13: --skip-prelink carries no corecrypto kext, so nothing ever called
++# register_crypto_functions() and g_crypto_funcs stayed NULL. PE_init_iokit ->
++# IOPlatformExpert::start -> publishPlatformUUIDAndSerial -> generatePlatformUUID ->
++# SHA1Init then dereferences g_crypto_funcs+0x28 and faults (far=0x28).
++# "source" links the pinned source corecrypto and bootstraps it at STARTUP(SYSCTL,
++# STARTUP_RANK_LAST), i.e. before PE_init_iokit runs, with a normal POST HMAC seal.
++CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+ 
+ # Explicitly off for the first boot:
+ #   XNU_NATIVE_ADRENO          there is no Adreno 830 driver; the GPU is a later project
 diff --git a/drivers/MiroUfs/DarwinMap.h b/drivers/MiroUfs/DarwinMap.h
 new file mode 100644
 index 0000000..b6e5b0d
@@ -2323,7 +2338,7 @@ similarity index 100%
 rename from patches/xnu/05-launchd-job-policy.patch
 rename to patches/xnu/disabled/05-launchd-job-policy.patch
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..e829250 100644
+index d24a9f8..a26ae13 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
 @@ -1,8 +1,18 @@
@@ -2349,7 +2364,7 @@ index d24a9f8..e829250 100644
 +30-miro-darwin6-diag.patch
 +31-miro-darwin7-diag.patch
 +32-miro-no-amfi-guards.patch
-+34-miro-skip-tc-runtime.patch
++33-miro-startup-probes.patch
 diff --git a/patches/xnu/series.bak10063 b/patches/xnu/series.bak10063
 new file mode 100644
 index 0000000..d24a9f8
