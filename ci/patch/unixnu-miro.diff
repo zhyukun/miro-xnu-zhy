@@ -2299,45 +2299,167 @@ index 0000000..b1cbe5f
 + 
 diff --git a/patches/xnu/35-miro-fips-postdiag.patch b/patches/xnu/35-miro-fips-postdiag.patch
 new file mode 100644
-index 0000000..78510f0
+index 0000000..923872a
 --- /dev/null
 +++ b/patches/xnu/35-miro-fips-postdiag.patch
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,162 @@
 +diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
-+index 310719a..25c9b12 100644
++index 310719a..328d6de 100644
 +--- a/osfmk/prng/prng_random.c
 ++++ b/osfmk/prng/prng_random.c
-+@@ -604,6 +604,35 @@ source_corecrypto14_bootstrap(void)
++@@ -591,6 +591,99 @@ source_corecrypto14_start_once(kmod_info_t *module, void *data)
++ 	return source_corecrypto14_status;
++ }
++ 
+++
+++#if defined(__arm64__)
+++/* ---- darwin16 POST diagnostics: read-only mach-o walk + framebuffer output ---- */
+++struct miro_macho_header {
+++	unsigned int magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved;
+++};
+++struct miro_load_command {
+++	unsigned int cmd, cmdsize;
+++};
+++struct miro_segment_command {
+++	unsigned int cmd, cmdsize;
+++	char segname[16];
+++	unsigned long long vmaddr, vmsize, fileoff, filesize;
+++	int maxprot, initprot;
+++	unsigned int nsects, flags;
+++};
+++struct miro_section {
+++	char sectname[16];
+++	char segname[16];
+++	unsigned long long addr, size;
+++	unsigned int offset, align, reloff, nreloc, flags, reserved1, reserved2, reserved3;
+++};
+++
+++extern void miro_fb_putc(char c);
+++
+++static void
+++miro_diag_puts(const char *s)
+++{
+++	while (*s != 0) {
+++		miro_fb_putc(*s++);
+++	}
+++}
+++
+++static void
+++miro_diag_hex32(unsigned int v)
+++{
+++	static const char hexd[] = "0123456789abcdef";
+++
+++	for (int i = 7; i >= 0; --i) {
+++		miro_fb_putc(hexd[(v >> (i * 4)) & 0xf]);
+++	}
+++}
+++
+++/* Same walk fipspost_get_hmac does: the section's file offset is used as an offset from
+++ * the mach header, which holds because DarwinBoot places the kernel flat. */
+++static int
+++miro_text_range(const void *mh, const unsigned char **base, unsigned long long *size,
+++    unsigned int *file_offset)
+++{
+++	const struct miro_macho_header *h = (const struct miro_macho_header *)mh;
+++	const unsigned char *p = (const unsigned char *)mh + sizeof(*h);
+++
+++	for (unsigned n = 0; n < h->ncmds; ++n) {
+++		const struct miro_load_command *lc = (const struct miro_load_command *)p;
+++
+++		if (lc->cmdsize < sizeof(*lc)) {
+++			break;
+++		}
+++		if (lc->cmd == 0x19) {
+++			const struct miro_segment_command *sg = (const struct miro_segment_command *)lc;
+++
+++			if (__builtin_memcmp(sg->segname, "__TEXT_EXEC", 12) == 0) {
+++				const struct miro_section *s =
+++				    (const struct miro_section *)((const unsigned char *)sg + sizeof(*sg));
+++
+++				for (unsigned i = 0; i < sg->nsects; ++i) {
+++					if (__builtin_memcmp(s[i].sectname, "__text", 7) == 0) {
+++						*base = (const unsigned char *)mh + s[i].offset;
+++						*size = s[i].size;
+++						*file_offset = s[i].offset;
+++						return 1;
+++					}
+++				}
+++			}
+++		}
+++		p += lc->cmdsize;
+++	}
+++	return 0;
+++}
+++
+++static unsigned int
+++miro_fnv1a(const unsigned char *p, unsigned long long n)
+++{
+++	unsigned long long h = 0xcbf29ce484222325ULL;
+++
+++	while (n-- != 0) {
+++		h ^= *p++;
+++		h *= 0x100000001b3ULL;
+++	}
+++	return (unsigned int)(h ^ (h >> 32));
+++}
+++#endif /* __arm64__ */
+++
++ static void
++ source_corecrypto14_bootstrap(void)
++ {
++@@ -604,6 +697,57 @@ source_corecrypto14_bootstrap(void)
 + 	if (PE_parse_boot_argn("fips_mode", &mode, sizeof(mode)) && mode != 0) {
 + 		panic("source corecrypto verification requires complete default POST");
 + 	}
 ++	{
-++		/* MIRO darwin14 diagnostic: reproduce fipspost_post_integrity step 1 here,
-++		 * before corecrypto_kext_start runs, and put the HMAC the kernel actually
-++		 * computes for the running __text into the panic text so it can be
-++		 * matched offline against candidate text images. */
+++		/* MIRO darwin16 diagnostic: print the HMAC the running kernel computes for
+++		 * __text plus eight per-chunk FNV-1a digests, straight to the framebuffer,
+++		 * then keep booting. The integrity check itself is bypassed in this image. */
 ++		extern int fipspost_get_hmac(const struct mach_header *pmach_header,
 ++		    unsigned char *result_buf, size_t max_offset);
 ++		static const char miro_hexd[] = "0123456789abcdef";
 ++		static unsigned char miro_mac[32];
-++		static char miro_hex[80];
 ++		static volatile int miro_gate = 1;
-++		int miro_rc = fipspost_get_hmac((const struct mach_header *)&_mh_execute_header,
-++		    miro_mac, 0);
-++		if (miro_rc != 0) {
-++			panic("MIRO POSTDIAG get_hmac rc=%d", miro_rc);
-++		}
-++		for (unsigned miro_i = 0; miro_i < 32; miro_i++) {
-++			miro_hex[miro_i * 2] = miro_hexd[miro_mac[miro_i] >> 4];
-++			miro_hex[miro_i * 2 + 1] = miro_hexd[miro_mac[miro_i] & 0xf];
-++		}
-++		miro_hex[64] = 0;
-++		/* volatile gate: an unconditional panic() is noreturn, so the compiler
-++		 * dead-stripped everything after it (corecrypto_kext_start, fipspost_post,
-++		 * __fips_hmacs). A volatile flag keeps the rest of the bootstrap reachable. */
+++
 ++		if (miro_gate) {
+++			const unsigned char *miro_text = 0;
+++			unsigned long long miro_len = 0;
+++			unsigned int miro_off = 0;
+++			int miro_rc;
+++
 ++			miro_gate = 0;
-++			panic("MIRO POSTDIAG %s", miro_hex);
+++			miro_rc = fipspost_get_hmac((const struct mach_header *)&_mh_execute_header,
+++			    miro_mac, 0);
+++			miro_diag_puts("MIRO POSTDIAG ");
+++			if (miro_rc != 0) {
+++				miro_diag_puts("rc=");
+++				miro_diag_hex32((unsigned int)miro_rc);
+++			} else {
+++				for (unsigned miro_i = 0; miro_i < 32; miro_i++) {
+++					miro_fb_putc(miro_hexd[miro_mac[miro_i] >> 4]);
+++					miro_fb_putc(miro_hexd[miro_mac[miro_i] & 0xf]);
+++				}
+++			}
+++			miro_fb_putc('\n');
+++
+++			if (miro_text_range(&_mh_execute_header, &miro_text, &miro_len, &miro_off)) {
+++				unsigned long long miro_step = miro_len / 8;
+++
+++				miro_diag_puts("MIRO TEXT ");
+++				miro_diag_hex32(miro_off);
+++				miro_diag_hex32((unsigned int)miro_len);
+++				miro_fb_putc('\n');
+++
+++				miro_diag_puts("MIRO CHUNKS ");
+++				for (unsigned miro_c = 0; miro_c < 8; miro_c++) {
+++					unsigned long long miro_at = miro_step * miro_c;
+++					unsigned long long miro_n = (miro_c == 7) ?
+++					    (miro_len - miro_at) : miro_step;
+++
+++					miro_diag_hex32(miro_fnv1a(miro_text + miro_at, miro_n));
+++				}
+++				miro_fb_putc('\n');
+++			}
 ++		}
 ++	}
 + 	kmod_info_t *original = source_corecrypto14_original();
