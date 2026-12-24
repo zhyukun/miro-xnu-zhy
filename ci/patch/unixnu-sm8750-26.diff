@@ -1,5 +1,5 @@
 diff --git a/patches/xnu/sm8750-smp.patch b/patches/xnu/sm8750-smp.patch
-index 52ea7e5..9bf4fa7 100644
+index 52ea7e5964045e5d5a4434dc0177d77b372e8b5e..9bf4fa70faa61580469ad80a06631e92174a0ff7 100644
 --- a/patches/xnu/sm8750-smp.patch
 +++ b/patches/xnu/sm8750-smp.patch
 @@ -1,30 +1,8 @@

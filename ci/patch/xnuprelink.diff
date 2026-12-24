@@ -1,0 +1,19 @@
+diff --git a/emit_prelink.py b/emit_prelink.py
+index 719b8b2..49739e7 100644
+--- a/emit_prelink.py
++++ b/emit_prelink.py
+@@ -268,7 +268,13 @@ def emit(native_data, original_data, roots, slide, early_security_init=None):
+                     '_PrelinkLinkKASLROffsets': struct.pack(f'<{len(offsets) + 1}I', len(offsets), *offsets),
+                     '_PrelinkKCID': hashlib.sha256(native_data + original_data).digest()[:16]}
+     xml = ET.tostring(to_xml(new_metadata), encoding='utf-8').replace(b' />', b'/>') + b'\0'
+-    info_va = align(max(s['va'] + s['size'] for s in native['segments'] if s['size']))
++    # XNU bounds the slid kernel address range with vm_kernel_slid_top = vm_prelink_einfo, the
++    # end of __PRELINK_INFO (arm_vm_init.c). A slid address above that bound fails
++    # VM_KERNEL_IS_SLID(), so ml_static_slide() returns 0 and OSKext::slidePrelinkedExecutable()
++    # zeroes every prelinked kext segment's vmaddr. Put the rebuilt metadata at the top of the
++    # emitted image, above every coalesced prelink segment, the way the original cache lays it
++    # out, so the bound covers every component address.
++    info_va = align(max(s['va'] + s['size'] for s in [*native['segments'], *new_segments] if s['size']))
+     append_segment('__PRELINK_INFO', info_va, xml, align(len(xml)), 3)
+     # Expand the existing command in verified Mach-O header padding; mapped
+     # payload offsets and all original kernel/component instruction bytes stay put.

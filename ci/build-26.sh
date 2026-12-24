@@ -67,6 +67,12 @@ git -C "$ROOT/unixnu-miro/drivers/ArmCpu" fetch --depth 1 origin "$ARMCPU_SHA"
 git -C "$ROOT/unixnu-miro/drivers/ArmCpu" checkout -q FETCH_HEAD
 git -C "$ROOT/unixnu-miro/drivers/ArmCpu" apply -v "$KIT/patch/armcpu.diff"
 
+# GopFramebuffer（display 类）与 XnuPrelink（prelink 布局）这两个子模块在我们的
+# 树上也有未提交的改动，submodule update 只会检出钉死的提交，所以照样用补丁带上。
+say "3.05/6 子模块本地改动（GopFramebuffer / XnuPrelink）"
+git -C "$ROOT/unixnu-miro/drivers/GopFramebuffer" apply -v "$KIT/patch/gopfb.diff"
+git -C "$ROOT/unixnu-miro/kits/XnuPrelink" apply -v "$KIT/patch/xnuprelink.diff"
+
 say "4/6 拉取 UniXNU-sm8750-common 作为 soc 模块"
 fetch_at "$SM_REPO" "$ROOT/unixnu-sm8750-26" "$SM_SHA"
 git -C "$ROOT/unixnu-sm8750-26" apply -v "$KIT/patch/unixnu-sm8750-26.diff"

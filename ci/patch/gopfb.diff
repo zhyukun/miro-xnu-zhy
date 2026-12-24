@@ -1,0 +1,500 @@
+diff --git a/NativeLegacyDisplay.cpp b/NativeLegacyDisplay.cpp
+index 8e6aba9..fcec341 100644
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -6,12 +6,14 @@
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <IOKit/IOWorkLoop.h>
++#include <IOKit/IOCommandGate.h>
+ #include <IOKit/IOTimerEventSource.h>
+ #include <kern/clock.h>
+ #include <IOKit/pwr_mgt/IOPM.h>
+ #include <IOKit/pwr_mgt/IOPMpowerState.h>
+ #include <libkern/c++/OSData.h>
+ #include <pexpert/pexpert.h>
++extern "C" void kprintf(const char *,...);
+ extern "C" __attribute__((noreturn)) void native_legacy_backend_guard(unsigned,void *,void *);
+ extern "C" IOService *native_legacy_display_allocate(void);
+ extern "C" bool native_legacy_gop_mapping_observed(IOService *,IOMemoryMap *,uint32_t,uint32_t);
+@@ -54,6 +56,49 @@ extern "C" uint64_t mach_continuous_time(void);
+ static inline bool nativeBgra(uint32_t format,uint32_t planes) {
+     return (format==0x42475241 && !planes) || (format==0x26424741 && planes<=1);
+ }
++
++// ---- 自建 gate 对象（写入 this+5640）----
++// 真实现 completeCurrentSwap(@0xfffffff00578a96c) 在清掉 this+5472(current) 之后，会把 this+5640 当对象，
++// 读它的第 33 槽（[vptr+264]）并以 x1=this+5480(&head)、x2=0 调用。这个对象的真实类不在这份镜像里：
++// XNU 原生 IOCommandGate 继承链只有 30 个虚槽（索引 0-29），第 33 槽是越界读，所以它必然是本类自带的
++// 一个更宽的 gate 子类（init 里那条失败日志 "%s: Couldn't create command gate" 是自写模板）。
++// 既然不知道它第 33 槽除"消费 head 队列"之外还做什么，这里造一个只做观测的假对象：
++// 42 项 vtable，槽 5 = release 桩（只打点、不回收），槽 33 = 打点后直接返回，其余槽全部指向空 ret。
++// 这样真实现能完整走完，不会跳进越界垃圾，同时把"它到底有没有被调用、head 是不是空的、flag 是什么"印出来。
++static void nativeLegacyGateStub() {}
++static uint64_t nativeLegacyGateVt[64];
++static void nativeLegacyGateRelease(void *object) {
++    kprintf("[legacy] fake gate release obj=%llx\n",(unsigned long long)(uintptr_t)object);
++}
++// 槽 33 处理：sheng-gate=1 只观查；sheng-gate=3（默认）观查后推进 head 队列。
++// head 队列语义来自真实现 completeCurrentSwap：+5480 head、+5488 tail、节点 +2960 next、+2968 prev，
++// 头节点的 prev 是 self+5480 这个哨兵本身。只做 unlink + head 前进，不 release（真实现已经在 current 上做掉了）。
++static void nativeLegacyGateDrain(void *object,void *headSlot,uint64_t flag) {
++    uint64_t head=0;memcpy(&head,headSlot,8);
++    const char *self=static_cast<const char *>(headSlot)-5480;
++    unsigned advance=0;PE_parse_boot_argn("sheng-gate",&advance,sizeof(advance));
++    kprintf("[legacy] fake gate slot33 obj=%llx head=%llx flag=%llu self=%llx mode=%u\n",
++        (unsigned long long)(uintptr_t)object,(unsigned long long)head,(unsigned long long)flag,
++        (unsigned long long)(uintptr_t)self,advance);
++    if(advance<3 || !head) return;
++    for(unsigned n=0;n<8 && head;n++) {
++        uint64_t next=0,prev=0;
++        memcpy(&next,reinterpret_cast<const char *>(head)+2960,8);
++        memcpy(&prev,reinterpret_cast<const char *>(head)+2968,8);
++        if(prev && reinterpret_cast<const char *>(prev)!=self+5480) {
++            // 头节点的 prev 不是哨兵：链表形态与预期不同，停手，交给下一版。
++            kprintf("[legacy] gate node prev unexpected %llx (want %llx), stop\n",
++                (unsigned long long)prev,(unsigned long long)(uintptr_t)(self+5480));
++            return;
++        }
++        if(next) memcpy(reinterpret_cast<char *>(next)+2968,&prev,8);
++        else memcpy(const_cast<char *>(self)+5488,&prev,8);
++        memcpy(const_cast<char *>(self)+5480,&next,8);
++        kprintf("[legacy] gate drained node=%llx next=%llx\n",
++            (unsigned long long)head,(unsigned long long)next);
++        head=next;
++    }
++}
+ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     OSDeclareDefaultStructors(NativeLegacyDisplay)
+     IOMemoryMap *bootMapping=nullptr;
+@@ -62,6 +107,7 @@ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     bool primary=false;
+     bool logicalPM=false;
+     bool transferred=false;
++    bool gateReady=false;
+     // Every request the validator accepted and the family has not retired yet. A client may submit swap N+1 while swap N is still on the GPU
+     // (int-131: swap 3 was validated during swap 2's GPU copy and one remembered pointer lost swap 2, which then never retired and left
+     // every wait on it busy), so more than one can be pending.
+@@ -153,10 +199,19 @@ public:
+     // port, so without it the user client's wait (selector 6) answers kIOReturnBusy forever and the compositor never presents. This is the
+     // original state setter (virtual 354, the one the original code calls with this same request shape) with only the powered word named.
+     void announcePoweredByFirmware() {
++        // Slot 354 is an unclassified original ABI entry: the header that the ABI analysis
++        // generated marks every unqualified slot "never call from source", so its prototype is
++        // inferred from the original call site rather than qualified. Print the target and the
++        // result so a wrong inference is visible instead of a panic; offline-legacy-announce=0
++        // skips the call when the user client can be left waiting on purpose.
++        unsigned enabled=1;PE_parse_boot_argn("offline-legacy-announce",&enabled,sizeof(enabled));
+         struct StateRequest {uint32_t skipRequested,requested,skipPowered,powered;uint8_t changed;uint8_t pad[11];} request={1,0,0,1,1,{}};
+         typedef int (*Setter)(void *,StateRequest *,bool);
+         Setter setter=reinterpret_cast<Setter *>(*reinterpret_cast<void **>(this))[354];
+-        setter(this,&request,false);
++        kprintf("[legacy] announce slot354=%llx enabled=%u\n",(unsigned long long)(uintptr_t)setter,enabled);
++        if(!enabled){kprintf("[legacy] announce skipped\n");return;}
++        int result=setter(this,&request,false);
++        kprintf("[legacy] announce rc=%d\n",result);
+     }
+     bool start(IOService *provider) override {
+         if(!startDisplay(provider))return false;
+@@ -274,7 +329,7 @@ public:
+             finishTransfer(request);
+             return;
+         }
+-        if(!surface->metaCast("IOSurface"))return;
++        if(!surface->metaCast("IOSurface")) {native_legacy_transfer_observed(kIOReturnUnsupported,request,0);return;}
+         IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
+         PE_Video video={};
+         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+@@ -390,7 +445,14 @@ public:
+         if(!(retire==1 || cpuPresent==1 || force))return false;
+         if(!activateOnlyPendingSwap(request))return false;
+         removeValidated(request);
+-        IOMobileFramebufferLegacy::completeCurrentSwap();
++        void *gateSlot=nullptr;memcpy(&gateSlot,reinterpret_cast<char *>(this)+5640,8);
++        if(gateSlot) IOMobileFramebufferLegacy::completeCurrentSwap();
++        else {
++            // 兜底路径：+5640 没建起来时不能进真实现（它清完 current 就去加载这个 gate）。这里只把 current
++            // 指针清掉、不做 release（队列里的引用由队列自己持有），下一帧 kickSwapQueue 会重新取 head。
++            void *zero=nullptr;memcpy(reinterpret_cast<char *>(this)+5472,&zero,8);
++            kprintf("[legacy] retire without gate, current cleared locally\n");
++        }
+         native_legacy_retirement_observed(this);
+         return true;
+     }
+@@ -495,7 +557,16 @@ public:
+            !video.v_width || !video.v_height || video.v_depth!=32 || video.v_rotate ||
+            video.v_width>16384 || video.v_height>16384 || video.v_rowBytes<video.v_width*4 ||
+            video.v_rowBytes>UINT64_MAX/video.v_height)return false;
+-        IOMemoryMap *mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);
++        // The scanout is written and never read, at 1440x3200x4 per frame. Inhibit-cache maps every 8-byte store
++        // as its own device transaction (the earlier 143-285 ms per swap); a write-combining map coalesces them.
++        // sheng-fb-wc=0 keeps the old inhibit-cache map for a controlled comparison.
++        unsigned wc=1;PE_parse_boot_argn("sheng-fb-wc",&wc,sizeof(wc));
++        IOMemoryMap *mapping=nullptr;
++        if(wc==1) {
++            mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapWriteCombineCache);
++            if(!mapping)kprintf("[legacy] gop wc map failed, using inhibit-cache\n");
++        }
++        if(!mapping)mapping=provider->mapDeviceMemoryWithIndex(0,kIOMapInhibitCache);
+         if(!mapping)return false;
+         bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&
+                    mapping->getLength()==video.v_rowBytes*video.v_height;
+@@ -505,7 +576,53 @@ public:
+             valid=width==video.v_width && height==video.v_height;
+             if(valid) {
+                 OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;
+-                valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);
++                // The mapping observer records the GOP truth and may refuse the unit-scale policy; neither of those decides whether the display starts.
++                native_legacy_gop_mapping_observed(this,bootMapping,width,height);
++                kprintf("[legacy] gop wc=%u va=%llx pa=%llx bytes=%llu display=%u primary=%u\n",wc,
++                    (uint64_t)(uintptr_t)bootMapping->getVirtualAddress(),(uint64_t)bootMapping->getPhysicalAddress(),
++                    (uint64_t)bootMapping->getLength(),(unsigned)video.v_display,(unsigned)primary);
++            }
++        }
++        if(valid) {
++            // 真实现 completeCurrentSwap 清掉 current 之后会调用 this+5640 的第 33 槽（见文件头 fake gate 注释）。
++            // 默认 sheng-gate=1：装上自建的观测型假对象，让真实现能安全走完并打点。
++            // sheng-gate=0：保持 +5640 为空，retire 走 retireSwap 的兜底分支（只清 current）。
++            // sheng-gate=2：装一个原生 IOCommandGate（s18 的旧做法，第 33 槽越界，仅供对照，会崩）。
++            // 默认 3：装假对象且推进 head 队列。1 = 只观查不推进；0 = 不装（走兜底）；2 = 原生 gate（越界，会崩，仅对照）。
++            unsigned gatePolicy=3;PE_parse_boot_argn("sheng-gate",&gatePolicy,sizeof(gatePolicy));
++            // 不再用 gateReady 挡（stop 会把 +5640 清 0，二次 start 必须能重新装上），只按 +5640 是否为空判断。
++            if(gatePolicy==1 || gatePolicy>=3) {
++                gateReady=true;
++                void *existing=nullptr;memcpy(&existing,reinterpret_cast<char *>(this)+5640,8);
++                if(!existing) {
++                    if(!nativeLegacyGateVt[2]) {
++                        for(unsigned i=0;i<64;i++) nativeLegacyGateVt[i]=(uint64_t)(uintptr_t)&nativeLegacyGateStub;
++                        nativeLegacyGateVt[2+5]=(uint64_t)(uintptr_t)&nativeLegacyGateRelease;
++                        nativeLegacyGateVt[2+33]=(uint64_t)(uintptr_t)&nativeLegacyGateDrain;
++                    }
++                    void *object=IOMalloc(16);
++                    if(object) {
++                        uint64_t vptr=(uint64_t)(uintptr_t)&nativeLegacyGateVt[2];
++                        memcpy(object,&vptr,8);
++                        uint64_t refs=1;memcpy(static_cast<char *>(object)+8,&refs,8);
++                        void *stored=object;memcpy(reinterpret_cast<char *>(this)+5640,&stored,8);
++                        kprintf("[legacy] fake gate installed at +5640 obj=%llx vt=%llx\n",
++                            (unsigned long long)(uintptr_t)object,(unsigned long long)(uintptr_t)vptr);
++                    } else kprintf("[legacy] fake gate alloc failed\n");
++                } else kprintf("[legacy] +5640 already set %llx\n",(unsigned long long)(uintptr_t)existing);
++            } else if(gatePolicy==2) {
++                gateReady=true;
++                void *existing=nullptr;memcpy(&existing,reinterpret_cast<char *>(this)+5640,8);
++                if(!existing) {
++                    IOWorkLoop *workLoop=getWorkLoop();
++                    IOCommandGate *gate=IOCommandGate::commandGate(this,nullptr);
++                    if(gate && workLoop) workLoop->addEventSource(gate);
++                    else if(gate) { gate->release(); gate=nullptr; }
++                    if(gate) {
++                        void *stored=gate;memcpy(reinterpret_cast<char *>(this)+5640,&stored,8);
++                        kprintf("[legacy] native gate installed at +5640\n");
++                    } else kprintf("[legacy] native gate create failed\n");
++                }
+             }
+         }
+         OSSafeReleaseNULL(mapping);return valid;
+diff --git a/NativeLegacyRequest.h b/NativeLegacyRequest.h
+index c5a1e1b..ca46b16 100644
+--- a/NativeLegacyRequest.h
++++ b/NativeLegacyRequest.h
+@@ -57,9 +57,21 @@ static inline int native_legacy_fill_pixels(volatile void *destination,
+     if (!dst || (dst&3) || (destinationStride&3) ||
+         !native_legacy_surface_bounds(width,height,destinationStride,destinationBytes,destinationBytes) ||
+         destinationBytes>UINTPTR_MAX || dst>UINTPTR_MAX-destinationBytes) return 0;
++    uint64_t v64=((uint64_t)value<<32)|value;
++    int wide=!(dst&7) && !(destinationStride&7);
++    int wide16=!(dst&15) && !(destinationStride&15);
++    __uint128_t v128=((__uint128_t)v64<<64)|v64;
+     for (uint32_t row=0;row<height;++row) {
+         volatile uint32_t *out=(volatile uint32_t *)(dst+row*destinationStride);
+-        for (uint32_t column=0;column<width;++column)out[column]=value;
++        uint32_t column=0;
++        if (wide16) {
++            volatile __uint128_t *out128=(volatile __uint128_t *)out;
++            for (;column+8<=width;column+=8) {out128[column/4]=v128;out128[column/4+1]=v128;}
++        } else if (wide) {
++            volatile uint64_t *out64=(volatile uint64_t *)out;
++            for (;column+2<=width;column+=2) out64[column/2]=v64;
++        }
++        for (;column<width;++column)out[column]=value;
+     }
+     return 1;
+ }
+@@ -122,11 +134,21 @@ static inline int native_legacy_copy_pixels(volatile void *destination,
+     // device stores (four per iteration) instead of byte-wise pixel assembly: the stores into device memory dominate.
+     // The destination base and stride are 8-byte aligned in practice (checked here); otherwise 32-bit stores remain.
+     int wide=!(dst&7) && !(destinationStride&7);
++    // 16-byte stores where both bases allow it: the scanout is non-cacheable device memory, so the number of
++    // store transactions is the cost, not the bytes. One 16-byte pair halves the transactions of two 8-byte ones.
++    int wide16=!(dst&15) && !(destinationStride&15);
+     for (uint32_t row=0;row<height;++row) {
+         volatile uint32_t *out=(volatile uint32_t *)(dst+row*destinationStride);
+         const unsigned char *in=(const unsigned char *)(src+row*sourceStride);
+         uint32_t column=0;
+-        if (wide) {
++        if (wide16) {
++            volatile __uint128_t *out128=(volatile __uint128_t *)out;
++            for (;column+8<=width;column+=8) {
++                __uint128_t a,b;
++                __builtin_memcpy(&a,in+(uint64_t)column*4,16);__builtin_memcpy(&b,in+(uint64_t)column*4+16,16);
++                out128[column/4]=a;out128[column/4+1]=b;
++            }
++        } else if (wide) {
+             volatile uint64_t *out64=(volatile uint64_t *)out;
+             for (;column+8<=width;column+=8) {
+                 uint64_t a,b,c,d;
+diff --git a/OriginalLegacyFramebufferABI.h b/OriginalLegacyFramebufferABI.h
+new file mode 100644
+index 0000000..061fe2f
+--- /dev/null
++++ b/OriginalLegacyFramebufferABI.h
+@@ -0,0 +1,248 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Opaque ABI storage for the exact original class, not source-level access
++// to its private fields. The actual original metadata supplies its full
++// Framebuffer/Service/IOService ancestry. Only qualified base prototypes may
++// be called from source; opaque entries are original dispatch targets only.
++#pragma once
++#include <IOKit/IOService.h>
++#include <libkern/libkern.h>
++struct OriginalLegacySwapRequest;
++class IOMobileFramebufferLegacy : public IOService {
++ OSDeclareAbstractStructors(IOMobileFramebufferLegacy)
++ unsigned char originalPrivate[0x18a0-sizeof(IOService)];
++public:
++ // Both fields are qualified by the complete original slot-249 getter.
++ // This modifies this object's own mode state, never a vtable or executable.
++ void installBootDimensions(uint32_t width,uint32_t height) {
++  *reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(this)+5808)=width;
++  *reinterpret_cast<uint32_t *>(reinterpret_cast<unsigned char *>(this)+5812)=height;
++ }
++ const OriginalLegacySwapRequest *pendingSwapRequest() const {
++  const OriginalLegacySwapRequest *request=nullptr;
++  memcpy(&request,reinterpret_cast<const unsigned char *>(this)+5480,sizeof(request));return request;
++ }
++ // The real normal scanout backend removes its pending head before calling
++ // slot 295. Slot 312 is a discard path (terminal state 8), not presentation.
++ // The queue is a tail queue (head at +5480, tail pointer at +5488, each request's next at +2960 and previous-link at +2968): taking the head
++ // moves the next request, if a client already queued one behind it (int-132: swap 3 arrived during swap 2's GPU copy and the old
++ // single-entry form refused to retire swap 2, so every wait on it stayed busy), up to the head. The original queue's reference
++ // moves to the current-swap slot for the original completion body.
++ bool activateOnlyPendingSwap(const OriginalLegacySwapRequest *request) {
++  auto self=reinterpret_cast<unsigned char *>(this);
++  auto bytes=reinterpret_cast<const unsigned char *>(request);
++  const void *current=nullptr,*head=nullptr,*tail=nullptr,*next=nullptr,*previous=nullptr;
++  memcpy(&current,self+5472,8);memcpy(&head,self+5480,8);memcpy(&tail,self+5488,8);
++  if(!request || current || head!=request)return false;
++  memcpy(&next,bytes+2960,8);memcpy(&previous,bytes+2968,8);
++  if(previous!=self+5480)return false;
++  if(next) {
++   const void *link=self+5480;
++   memcpy(const_cast<unsigned char *>(reinterpret_cast<const unsigned char *>(next))+2968,&link,8);
++  } else if(tail!=bytes+2960)return false;
++  memcpy(self+5472,&request,8);
++  if(next) {memcpy(self+5480,&next,8);}
++  else {const void *empty=nullptr,*emptyTail=self+5480;memcpy(self+5480,&empty,8);memcpy(self+5488,&emptyTail,8);}
++  return true;
++ }
++ void free() override;
++ bool init(OSDictionary *properties=nullptr) override;
++ IOReturn setProperties(OSObject *) override;
++ void systemWillShutdown(IOOptionBits) override;
++ IOService *probe(IOService *,SInt32 *) override;
++ bool start(IOService *) override;
++ void stop(IOService *) override;
++ IOWorkLoop *getWorkLoop() const override;
++ IOReturn newUserClient(task_t,void *,UInt32,IOUserClient **) override;
++ IOReturn setPowerState(unsigned long,IOService *) override;
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque168();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque169();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque170();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque171();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque172();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque173();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque174();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque175();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque176();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque177();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque178();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque179();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque180();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque181();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque182();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque183();
++ virtual bool isMainDisplay();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque185();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque186();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque187();
++ virtual IOReturn getDotPitch(uint32_t *);
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque189();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque190();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque191();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque192();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque193();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque194();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque195();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque196();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque197();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque198();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque199();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque200();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque201();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque202();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque203();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque204();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque205();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque206();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque207();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque208();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque209();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque210();
++ virtual __attribute__((noreturn)) void opaque211()=0;
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque212();
++ virtual IOReturn supportedFrameInfo(uint32_t,uint32_t *,char *,uint32_t *)=0;
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque214();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque215();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque216();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque217();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque218();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque219();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque220();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque221();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque222();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque223();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque224();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque225();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque226();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque227();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque228();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque229();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque230();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque231();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque232();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque233();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque234();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque235();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque236();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque237();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque238();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque239();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque240();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque241();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque242();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque243();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque244();
++ virtual __attribute__((noreturn)) void opaque245()=0;
++ virtual __attribute__((noreturn)) void opaque246()=0;
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque247();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque248();
++ virtual void getDisplayDimensions(uint32_t *,uint32_t *);
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque250();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque251();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque252();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque253();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque254();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque255();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque256();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque257();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque258();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque259();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque260();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque261();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque262();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque263();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque264();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque265();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque266();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque267();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque268();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque269();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque270();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque271();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque272();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque273();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque274();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque275();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque276();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque277();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque278();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque279();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque280();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque281();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque282();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque283();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque284();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque285();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque286();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque287();
++ virtual bool startHardware();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque289();
++ virtual void kickSwapQueue();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque291();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque292();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque293();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque294();
++ virtual void completeCurrentSwap();
++ virtual bool validateSwap(const OriginalLegacySwapRequest *);
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque297();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque298();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque299();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque300();
++ virtual bool getRefreshAttributes(uint64_t *,bool);
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque302();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque303();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque304();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque305();
++ virtual __attribute__((noreturn)) void opaque306()=0;
++ virtual __attribute__((noreturn)) void opaque307()=0;
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque308();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque309();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque310();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque311();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque312();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque313();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque314();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque315();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque316();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque317();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque318();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque319();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque320();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque321();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque322();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque323();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque324();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque325();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque326();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque327();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque328();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque329();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque330();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque331();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque332();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque333();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque334();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque335();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque336();
++ virtual IOReturn collectCompletionReports(uint32_t,void *,uint32_t *,uint32_t)=0;
++ virtual __attribute__((noreturn)) void opaque338()=0;
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque339();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque340();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque341();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque342();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque343();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque344();
++ virtual __attribute__((noreturn)) void opaque345()=0;
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque346();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque347();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque348();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque349();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque350();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque351();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque352();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque353();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque354();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque355();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque356();
++ virtual __attribute__((deprecated("Unclassified ABI: never call from source"))) void opaque357();
++};
++static_assert(sizeof(IOMobileFramebufferLegacy)==0x18a0,"Actual original instance extent");
