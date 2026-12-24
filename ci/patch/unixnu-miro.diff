@@ -6963,10 +6963,10 @@ index 0000000000000000000000000000000000000000..e8a7ff07e550c51ab9ecb2520d56f823
 + 
 diff --git a/patches/xnu/30-miro-darwin26.patch b/patches/xnu/30-miro-darwin26.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..2f5ce94eb06239b943d0e1a73ff2b0961a4e8569
+index 0000000000000000000000000000000000000000..b4b3deaaba62a30bc1f15524f6047d84d025defa
 --- /dev/null
 +++ b/patches/xnu/30-miro-darwin26.patch
-@@ -0,0 +1,2500 @@
+@@ -0,0 +1,2531 @@
 +diff --git a/EXTERNAL_HEADERS/TrustCache/API.h b/EXTERNAL_HEADERS/TrustCache/API.h
 +new file mode 100644
 +index 0000000..d13cddf
@@ -8479,6 +8479,30 @@ index 0000000000000000000000000000000000000000..2f5ce94eb06239b943d0e1a73ff2b096
 + 	ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
 + 		proc,
 + 		entitlement,
++diff --git a/libkern/c++/OSKext.cpp b/libkern/c++/OSKext.cpp
++index d19ca74..8b610f5 100644
++--- a/libkern/c++/OSKext.cpp
+++++ b/libkern/c++/OSKext.cpp
++@@ -82,8 +82,8 @@ extern "C" {
++ extern "C" int mac_late;
++ #endif
++ #if defined(XNU_SOURCE_CORECRYPTO14)
++-extern "C" kmod_info_t *source_corecrypto14_original(void);
++-extern "C" kern_return_t source_corecrypto14_start_once(kmod_info_t *module, void *data);
+++extern "C" kmod_info_t *source_corecrypto14_original(void) __attribute__((weak_import));
+++extern "C" kern_return_t source_corecrypto14_start_once(kmod_info_t *module, void *data) __attribute__((weak_import));
++ #endif
++ 
++ #include <IOKit/IOLib.h>
++@@ -8514,7 +8514,7 @@ OSKext::start(bool startDependenciesFlag)
++ 	result = OSRuntimeInitializeCPP(this);
++ 	if (result == KERN_SUCCESS) {
++ #if defined(XNU_SOURCE_CORECRYPTO14)
++-		if (kmod_info == source_corecrypto14_original()) {
+++		if (&source_corecrypto14_original && kmod_info == source_corecrypto14_original()) {
++ 			/* The kernel already started the original corecrypto; share that one result. */
++ 			result = source_corecrypto14_start_once(kmod_info, kmodStartData);
++ 		} else
 +diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
 +index 01ab93b..139dfe6 100644
 +--- a/osfmk/arm64/arm_vm_init.c
@@ -8652,10 +8676,10 @@ index 0000000000000000000000000000000000000000..2f5ce94eb06239b943d0e1a73ff2b096
 + 	for (unsigned i = 0; i < topology_info.num_cpus; i++) {
 + 		if (topology_info.cpus[i].phys_id == phys_id) {
 +diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
-+index d2bc8b3..14186b6 100644
++index d2bc8b3..e1f0bd6 100644
 +--- a/osfmk/kern/debug.c
 ++++ b/osfmk/kern/debug.c
-+@@ -1253,6 +1253,16 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
++@@ -1253,6 +1253,18 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
 + {
 + #pragma clang diagnostic pop
 + 
@@ -8664,8 +8688,10 @@ index 0000000000000000000000000000000000000000..2f5ce94eb06239b943d0e1a73ff2b096
 ++		/* miro darwin6 diagnostic: TRAP_DEBUGGER is an Apple-private encoding
 ++		 * that faults on generic ARMv8 before handle_debugger_trap can print.
 ++		 * Emit the panic text straight to the framebuffer first. */
-++		extern void miro_panic_preprint(const char *fmt, va_list *args);
-++		miro_panic_preprint(panic_format_str, panic_args);
+++		extern void miro_panic_preprint(const char *fmt, va_list *args) __attribute__((weak_import));
+++		if (&miro_panic_preprint) {
+++			miro_panic_preprint(panic_format_str, panic_args);
+++		}
 ++	}
 ++#endif /* __arm64__ */
 ++
@@ -8879,10 +8905,10 @@ index 0000000000000000000000000000000000000000..2f5ce94eb06239b943d0e1a73ff2b096
 + STARTUP(ZALLOC, STARTUP_RANK_THIRD, kalloc_init);
 + 
 +diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
-+index 2fc6931..89b8651 100644
++index 2fc6931..86c48f2 100644
 +--- a/osfmk/kern/printf.c
 ++++ b/osfmk/kern/printf.c
-+@@ -866,12 +866,247 @@ conslog_putc(char c)
++@@ -866,12 +866,250 @@ conslog_putc(char c)
 + #endif
 + }
 + 
@@ -8908,8 +8934,8 @@ index 0000000000000000000000000000000000000000..2f5ce94eb06239b943d0e1a73ff2b096
 ++volatile uint64_t miro_log_first_lba;
 ++volatile long long miro_log_value;
 ++
-++extern int native_ufs_log_write(uint64_t rel, uint32_t blocks, const void *src);
-++extern int native_ufs_log_sync(void);
+++extern int native_ufs_log_write(uint64_t rel, uint32_t blocks, const void *src) __attribute__((weak_import));
+++extern int native_ufs_log_sync(void) __attribute__((weak_import));
 ++
 ++void
 ++miro_log_flush(const char *reason)
@@ -8940,6 +8966,9 @@ index 0000000000000000000000000000000000000000..2f5ce94eb06239b943d0e1a73ff2b096
 ++		}
 ++	}
 ++	uint32_t blocks = (uint32_t)((len + 4095) / 4096);
+++	if (!&native_ufs_log_write || !&native_ufs_log_sync) {
+++		return;
+++	}
 ++	if (!native_ufs_log_write(0, 1, header)) {
 ++		return;
 ++	}
@@ -9130,7 +9159,7 @@ index 0000000000000000000000000000000000000000..2f5ce94eb06239b943d0e1a73ff2b096
 + __printflike(1, 0)
 + static int
 + vprintf_internal(const char *fmt, va_list ap_in, void *caller)
-+@@ -889,7 +1124,7 @@ vprintf_internal(const char *fmt, va_list ap_in, void *caller)
++@@ -889,7 +1127,7 @@ vprintf_internal(const char *fmt, va_list ap_in, void *caller)
 + #pragma clang diagnostic pop
 + 
 + 		console_printbuf_state_init(&info_data, TRUE, TRUE);
@@ -9428,7 +9457,7 @@ index 0000000000000000000000000000000000000000..2f5ce94eb06239b943d0e1a73ff2b096
 + 
 + /*
 +diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
-+index fea9411..56572c5 100644
++index fea9411..591cc00 100644
 +--- a/pexpert/arm/pe_kprintf.c
 ++++ b/pexpert/arm/pe_kprintf.c
 +@@ -54,6 +54,10 @@ PE_init_kprintf_config(void)
@@ -9442,14 +9471,16 @@ index 0000000000000000000000000000000000000000..2f5ce94eb06239b943d0e1a73ff2b096
 + }
 + // Do this early, so other code can depend on whether kprintf is enabled.
 + STARTUP(TUNABLES, STARTUP_RANK_LAST, PE_init_kprintf_config);
-+@@ -73,6 +77,11 @@ PE_init_kprintf(void)
++@@ -73,6 +77,13 @@ PE_init_kprintf(void)
 + 		 */
 + 		PE_kputc = console_write_unbuffered;
 + 	}
 ++	/* miro darwin6 diagnostic: bridge PE_kputc to BootLog's framebuffer console. */
 ++	{
-++		extern void miro_kprintf_redirect(void);
-++		miro_kprintf_redirect();
+++		extern void miro_kprintf_redirect(void) __attribute__((weak_import));
+++		if (&miro_kprintf_redirect) {
+++			miro_kprintf_redirect();
+++		}
 ++	}
 + }
 + STARTUP(KPRINTF, STARTUP_RANK_FIRST, PE_init_kprintf);
