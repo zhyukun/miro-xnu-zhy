@@ -221,6 +221,17 @@ typedef struct OSMetaClass OSMetaClass;
 /* darwin13: source crypto mode — prng_random.o now defines source_corecrypto14_original
    and source_corecrypto14_start_once (XNU_SOURCE_CORECRYPTO14, CRYPTO_BOOTSTRAP=source),
    so the stub must not define them again (duplicate symbols in one object). */
+/* darwin26 链接缺口的弱桩：真实现分别在 libMiroBootLog.a / libMiroUfs.a /
+   corecrypto14 源码归档里，靠 force_load 才进来。内核链接阶段（--skip-prelink）
+   这些归档还没生成，所以先给弱定义占位；强定义一旦进链接就会覆盖弱桩。 */
+__attribute__((weak)) int miro_kprintf_redirect(void) { return 0; }
+__attribute__((weak)) void miro_panic_preprint(void *a, void *b) { (void)a; (void)b; }
+__attribute__((weak)) int native_ufs_autoreset_poll(void *a) { (void)a; return 0; }
+__attribute__((weak)) int native_ufs_log_sync(void) { return -1; }
+__attribute__((weak)) int native_ufs_log_write(unsigned long long a, unsigned b, const void *c) { (void)a; (void)b; (void)c; return -1; }
+__attribute__((weak)) int native_ufs_oops_log_write(void *a, unsigned b, const void *c, unsigned d) { (void)a; (void)b; (void)c; (void)d; return -1; }
+__attribute__((weak)) void *source_corecrypto14_original(void) { return 0; }
+__attribute__((weak)) int source_corecrypto14_start_once(void) { return 0; }
 int sheng_pmgr_run(void) { return 0; }
 void *sheng_original_pmgr_nub_create(void) { return 0; }
 int sheng_original_pmgr_nub_read(void *a, void *b, void *c, void *d) { (void)a; (void)b; (void)c; (void)d; return -1; }
