@@ -246,6 +246,9 @@ ls -l "$STUB_DIR/libMiroStubs.a"
 # 屏幕文本控制台（package/BootLog.c 里的 miro_fb_init/miro_fb_putc）在 libMiroBootLog.a 里，
 # 只有把这个开关打开，基线脚本才会 force_load 它；否则 arm_vm_init / printf 会缺符号。
 export XNU_MIRO_BOOT_LOG=1
+# darwin26 的 printf/debug 直接引用 MiroUfs 的日志钩子（native_ufs_*）。
+# 必须把 MiroUfs 归档 force_load 进来，否则最终链接报这 4 个符号未定义。
+export XNU_NATIVE_UFS=1
 
 echo "   clang: $(clang --version | head -1)"
 echo "   xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ')"
