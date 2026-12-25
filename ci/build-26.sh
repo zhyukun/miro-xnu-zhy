@@ -377,6 +377,25 @@ echo "-- libStorageClasses.a 成员与符号:"
 ar -t "$ROOT/build/storage-classes/libStorageClasses.a" 2>/dev/null | head -10 || true
 nm -g "$ROOT/build/storage-classes/libStorageClasses.a" 2>/dev/null | grep 'IOBlockStorageDevice' | head -10 || true
 
+# ---------------------------------------------------------------- 3.98 POST HMAC 封签
+# source crypto 模式（CONFIG_XNU_CRYPTO_BOOTSTRAP=source）下，corecrypto kext 启动时会跑
+# FIPS POST 自检，其中 fipspost_post_integrity 比对 __TEXT_EXEC,__text 的 HMAC 与 __fips_hmacs
+# 字段；不封签直接启动会在 "FIPS Kernel POST Failed (-2074)" 处 panic（QEMU 实测）。
+# 这里在产物收集前按源码模式约定补签：seal 脚本同时把 static_if 测试跳转位预写成最终态。
+say "3.98/6 source-crypto POST HMAC 封签"
+if [ "${RC:-1}" = 0 ]; then
+  KM=$(find "$ROOT/unixnu/out" -type f -name 'kernel.macho' | head -1)
+  if [ -n "$KM" ]; then
+    TREE=$(dirname "$(dirname "$KM")")/tree
+    echo "-- seal $KM"
+    ( cd "$TREE" && UNIXNU_XNU_ARCH=arm64e UNIXNU_IOS_VERSION="26.0" python3 scripts/seal-source-crypto-kernel.py "$KM" )
+    ls -l "$KM" "$KM.crypto-hmac.json" 2>/dev/null || true
+    cat "$KM.crypto-hmac.json" 2>/dev/null || true
+  else
+    echo "WARN: kernel.macho not found, skip seal"
+  fi
+fi
+
 # ---------------------------------------------------------------- 4. 收产物
 say "收集产物"
 mkdir -p "$ROOT/artifacts"

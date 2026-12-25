@@ -10785,11 +10785,36 @@ index 0000000000000000000000000000000000000000..f54f5c19c279336d41b5f421f580aff4
 + 	EL1_SP1_VECTOR
 + 	adrp	x1, fleh_serror_sp1@page
 + 	add		x1, x1, fleh_serror_sp1@pageoff
+diff --git a/patches/xnu/31-miro-no-amfi-trustcache.patch b/patches/xnu/31-miro-no-amfi-trustcache.patch
+new file mode 100644
+--- /dev/null
++++ b/patches/xnu/31-miro-no-amfi-trustcache.patch
+@@ -0,0 +1,20 @@
++diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
++--- a/bsd/kern/kern_trustcache.c
+++++ b/bsd/kern/kern_trustcache.c
++@@ -1197,6 +1197,16 @@
++ 	if (trust_cache_rt == NULL) {
++ 		return;
++ 	}
+++	/*
+++	 * miro: 本板不 prelink AMFI（board.toml 关掉 early security），amfi 恒为 NULL。
+++	 * 但 ADT 若带 chosen/memory-map/TrustCache 节点，后面 amfi->TrustCache.loadModule
+++	 * 会空指针数据中止（QEMU 实测 far=0x120）。板级无 AMFI 桥接、代码签名已关
+++	 * （miro-no-cs=1），直接跳过静态信任缓存加载。
+++	 */
+++	if (amfi == NULL) {
+++		printf("miro: no AMFI bridge, skipping static trust cache load\n");
+++		return;
+++	}
++ 
++ 	int err = SecureDTLookupEntry(NULL, "chosen/memory-map", &memory_map);
++ 	if (err != kSuccess) {
 diff --git a/patches/xnu/series b/patches/xnu/series
 index d24a9f87c1aa8e7bfe8c99b6e56fe597438f1235..4938399fc146540789af7c7955049d0fc1363eb0 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,35 @@
+@@ -1,8 +1,36 @@
  # Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -10804,6 +10829,7 @@ index d24a9f87c1aa8e7bfe8c99b6e56fe597438f1235..4938399fc146540789af7c7955049d0f
 +# 在 git apply 阶段失败）。30 号是对着「pristine + arch + soc + os 系列」这张
 +# 基线的精确差分，只保留板级真正要的改动。
 +30-miro-darwin26.patch
++31-miro-no-amfi-trustcache.patch
 +
 +# --- 以下为历史条目，已并入 30 号，不再单独应用 ---
 +# 01-amfi-bringup-guards.patch
