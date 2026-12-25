@@ -164,7 +164,7 @@ boot_add = boot_anchor + '''
 # XNU_BOOTSTRAP_STUB_LINK: 首过链接也必须拿到桩归档，否则 native_ufs_*/miro_* 未定义，
 # 内核链接失败 → 头文件装不上 → 驱动会误判「还是首过」，永远进不到带归档的正式链接。
 if [ "$BOOTSTRAP" = 1 ] && [ -n "${XNU_MIRO_STUB_ARCHIVE:-}" ]; then
-  EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=${XNU_MIRO_STUB_ARCHIVE}")
+  EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=${XNU_MIRO_STUB_ARCHIVE} -L${KERNEL_SDKROOT}/usr/local/lib/kernel -lfirehose_kernel")
 fi'''
 if boot_anchor not in t:
     raise SystemExit('boot anchor missing')
@@ -242,6 +242,14 @@ __attribute__((weak)) int native_ufs_log_write(unsigned long long a, unsigned b,
 __attribute__((weak)) int native_ufs_oops_log_write(void *a, unsigned b, const void *c, unsigned d) { (void)a; (void)b; (void)c; (void)d; return -1; }
 __attribute__((weak)) void *source_corecrypto14_original(void) { return 0; }
 __attribute__((weak)) int source_corecrypto14_start_once(void) { return 0; }
+/* bootstrap 首过链接时 libfirehose_kernel 与 libMiroBootLog 还没进链接，先给弱定义。 */
+__attribute__((weak)) void *__firehose_buffer_create(void *a, unsigned b, unsigned c, void *d) { (void)a;(void)b;(void)c;(void)d; return 0; }
+__attribute__((weak)) int __firehose_buffer_tracepoint_flush(void *a, void *b) { (void)a;(void)b; return 0; }
+__attribute__((weak)) int __firehose_buffer_tracepoint_reserve(void *a, unsigned b, void **c, void **d) { (void)a;(void)b;(void)c;(void)d; return 0; }
+__attribute__((weak)) int __firehose_kernel_configuration_valid(void) { return 0; }
+__attribute__((weak)) int __firehose_merge_updates(void *a, unsigned b) { (void)a;(void)b; return 0; }
+__attribute__((weak)) void miro_fb_init(void) { }
+__attribute__((weak)) int miro_fb_putc(int c) { (void)c; return 0; }
 int sheng_pmgr_run(void) { return 0; }
 void *sheng_original_pmgr_nub_create(void) { return 0; }
 int sheng_original_pmgr_nub_read(void *a, void *b, void *c, void *d) { (void)a; (void)b; (void)c; (void)d; return -1; }
