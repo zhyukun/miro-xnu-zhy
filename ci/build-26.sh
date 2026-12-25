@@ -239,6 +239,18 @@ echo "config = $CFG"
 if [ -n "$CFG" ]; then
   perl -pi -e 's/^CONFIG_XNU_OWNER_(CACHE_MOUNT|CACHE_STARTUP|BOOT_MANIFEST|DATA_MOUNT|UNION_SYSTEMOS|CRYPTEX_FILES)=y/# CONFIG_XNU_OWNER_$1 is not set/' "$CFG"
   grep -n "XNU_OWNER" "$CFG" || true
+  # 2026-12-25: 关掉 SoftwareAES（NativeAES）与依赖它的 NativeRamBlock。
+  # QEMU 实测（esp26s + run 51759199563 内核）：postModLoad 的超类链深度遍历崩在
+  # NativeAES::gMetaClass 的 superClassLink = 0xfffffff006ae52d0 —— 那是
+  # IOAESAccelerator::gMetaClass 的绝对符号（nm 里 A 型、共 22 个 IOAESAccelerator 符号），
+  # prelink 为空（__PRELINK_TEXT/__PRELINK_INFO size 0）时这个地址没有映射。
+  # 上游同款（UniXNU 设备记录 enchilada / r11）：native-only 镜像不能带 prelink-only 的
+  # SoftwareAES 适配器 + 原始 kernelcache 地址绑定；build-xnu-4k-baseline.sh 在
+  # XNU_NATIVE_AES=0 时不再 -force_load libSoftwareAES.a，原生类就不会进内核。
+  # RamBlock 在构建脚本里硬要求 XNU_NATIVE_AES=1（"NativeRamBlock requires the qualified
+  # original storage/AES prelink closure"），所以一并关；build-miro-ram-block.py 照跑但不进链接。
+  perl -pi -e 's/^CONFIG_XNU_NATIVE_AES=y/CONFIG_XNU_NATIVE_AES=n/; s/^CONFIG_XNU_NATIVE_RAM_BLOCK=y/CONFIG_XNU_NATIVE_RAM_BLOCK=n/' "$CFG"
+  grep -n "NATIVE_AES\|NATIVE_RAM_BLOCK" "$CFG" || true
   grep -n "CRYPTO_BOOTSTRAP\|NATIVE_AES\|SOURCE_CORECRYPTO14" "$CFG" || true
 fi
 # 3.65/6 桩归档：把 26 上只剩“绝对地址绑定/历史符号”的几处补成可链接的桩。
