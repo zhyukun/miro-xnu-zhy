@@ -269,6 +269,8 @@ __attribute__((weak)) int __firehose_buffer_tracepoint_flush(void *a, void *b) {
 __attribute__((weak)) int __firehose_buffer_tracepoint_reserve(void *a, unsigned b, void **c, void **d) { (void)a;(void)b;(void)c;(void)d; return 0; }
 __attribute__((weak)) int __firehose_kernel_configuration_valid(void) { return 0; }
 __attribute__((weak)) int __firehose_merge_updates(void *a, unsigned b) { (void)a;(void)b; return 0; }
+__attribute__((weak)) void miro_touch_probe(void) { }
+__attribute__((weak)) void miro_display_probe(void) { }
 __attribute__((weak)) void miro_fb_init(void) { }
 __attribute__((weak)) int miro_fb_putc(int c) { (void)c; return 0; }
 int sheng_pmgr_run(void) { return 0; }
