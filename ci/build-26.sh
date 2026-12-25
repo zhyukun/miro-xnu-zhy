@@ -133,17 +133,11 @@ for old, new in subs:
         raise SystemExit('retarget anchor missing: ' + old[:60])
     t = t.replace(old, new)
 anchor = '  KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES ${XNU_EXTRA_LD_ARCHIVES:-}"'
-extra = '''  if [ "${XNU_STORAGE_CLASSES:-1}" = 1 ]; then
-    STORAGE_CLASSES_ARCHIVE=$ROOT/build/storage-classes/libStorageClasses.a
-    if [ ! -f "$STORAGE_CLASSES_ARCHIVE" ]; then
-      SC_OBJS=$(ls "$ROOT"/build/storage-classes/*.o 2>/dev/null || true)
-      if [ -n "$SC_OBJS" ]; then
-        xcrun libtool -static -o "$STORAGE_CLASSES_ARCHIVE" $SC_OBJS
-      fi
-    fi
-    test -f "$STORAGE_CLASSES_ARCHIVE"
-    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES $STORAGE_CLASSES_ARCHIVE"
-    KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $STORAGE_CLASSES_ARCHIVE"
+extra = '''  if [ "${XNU_STORAGE_FAMILY:-1}" = 1 ]; then
+    STORAGE_FAMILY_ARCHIVE=$ROOT/build/storage-family/libIOStorageFamily.a
+    test -f "$STORAGE_FAMILY_ARCHIVE"
+    KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES -Wl,-force_load,$STORAGE_FAMILY_ARCHIVE"
+    KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $STORAGE_FAMILY_ARCHIVE"
   fi
   if [ -n "${XNU_MIRO_STUB_ARCHIVE:-}" ]; then
     KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES $XNU_MIRO_STUB_ARCHIVE"
@@ -373,9 +367,8 @@ for k in $(find "$ROOT/unixnu/out" -type f -name 'mach.*' -size +1M | head -3); 
   echo "    UniXNUBlockStorageDevice 字符串: $(strings -a "$k" | grep -c 'UniXNUBlockStorageDevice')"
   otool -l "$k" 2>/dev/null | grep -A4 '__PRELINK_INFO' | head -6
 done
-echo "-- libStorageClasses.a 成员与符号:"
-ar -t "$ROOT/build/storage-classes/libStorageClasses.a" 2>/dev/null | head -10 || true
-nm -g "$ROOT/build/storage-classes/libStorageClasses.a" 2>/dev/null | grep 'IOBlockStorageDevice' | head -10 || true
+echo "-- libIOStorageFamily.a 成员:"
+ar -t "$ROOT/build/storage-family/libIOStorageFamily.a" 2>/dev/null | head -14 || true
 
 # ---------------------------------------------------------------- 3.98 POST HMAC 封签
 # source crypto 模式（CONFIG_XNU_CRYPTO_BOOTSTRAP=source）下，corecrypto kext 启动时会跑

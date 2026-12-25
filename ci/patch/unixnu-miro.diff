@@ -1,10 +1,13 @@
 diff --git a/board.toml b/board.toml
-index a253b5a66c381224d69dcc0dbddc786712d43f9c..eb76ddb61c9e16ff524d79a1ed19b7bb93de6b19 100644
+index a253b5a..f2047c6 100644
 --- a/board.toml
 +++ b/board.toml
-@@ -56,18 +56,30 @@ archives = [
+@@ -54,20 +54,32 @@ archives = [
+   "component:SoftwareAES",
+   "build-software-aes-bindings.py",
    "build-libpthread-kernel.py",
-   "build-storage-classes.py",
+-  "build-storage-classes.py",
++  "build-storage-family.py",
    "component:MiroUfs",
 +  # kernelcache 已就位（21H461）：把 MiroUfs 的基类导入重绑到 prelinked
 +  # com.apple.iokit.IOStorageFamily 的真实地址，避免重复 OSMetaClass。
@@ -125,7 +128,7 @@ index a253b5a66c381224d69dcc0dbddc786712d43f9c..eb76ddb61c9e16ff524d79a1ed19b7bb
  unique_chip_id = "required"
  
 diff --git a/configs/miro_defconfig b/configs/miro_defconfig
-index 929716a737c1cddb7422c57b03adab656ae40cef..2eb6b78e028c0151491a9f0990cced1a38cc25d0 100644
+index 929716a..2eb6b78 100644
 --- a/configs/miro_defconfig
 +++ b/configs/miro_defconfig
 @@ -69,7 +69,7 @@ CONFIG_XNU_NATIVE_RAM_BLOCK=y
@@ -158,16 +161,9 @@ index 929716a737c1cddb7422c57b03adab656ae40cef..2eb6b78e028c0151491a9f0990cced1a
  
  # TODO(device): set the scratch Data volume UUID when the userdata image exists.
  # CONFIG_XNU_OWNER_DATA_VOLUME_UUID="00000000-0000-0000-0000-000000000000"
-diff --git a/drivers/ArmCpu b/drivers/ArmCpu
-index 1951cc8444b340d7d8879e9418220cf29eb711d7..5f3702697ed80fd2e98594de1af7e32b4b77b08b 160000
---- a/drivers/ArmCpu
-+++ b/drivers/ArmCpu
-@@ -1 +1 @@
--Subproject commit 1951cc8444b340d7d8879e9418220cf29eb711d7
-+Subproject commit 5f3702697ed80fd2e98594de1af7e32b4b77b08b
 diff --git a/drivers/MiroDisplay/MiroDisplayBoard.h b/drivers/MiroDisplay/MiroDisplayBoard.h
 new file mode 100755
-index 0000000000000000000000000000000000000000..6573cbff78e12030d589aea0965ef29202fa48b1
+index 0000000..6573cbf
 --- /dev/null
 +++ b/drivers/MiroDisplay/MiroDisplayBoard.h
 @@ -0,0 +1,37 @@
@@ -210,7 +206,7 @@ index 0000000000000000000000000000000000000000..6573cbff78e12030d589aea0965ef292
 +#define MIRO_DISPLAY_STAGE_MAX 2u
 diff --git a/drivers/MiroDisplay/MiroDisplayFb.c b/drivers/MiroDisplay/MiroDisplayFb.c
 new file mode 100755
-index 0000000000000000000000000000000000000000..4464f844fa2fe81dbedbe1e43013e1077fb2a6f2
+index 0000000..4464f84
 --- /dev/null
 +++ b/drivers/MiroDisplay/MiroDisplayFb.c
 @@ -0,0 +1,193 @@
@@ -409,7 +405,7 @@ index 0000000000000000000000000000000000000000..4464f844fa2fe81dbedbe1e43013e107
 +}
 diff --git a/drivers/MiroDisplay/MiroDisplayFb.h b/drivers/MiroDisplay/MiroDisplayFb.h
 new file mode 100755
-index 0000000000000000000000000000000000000000..211de8ada2f65b9afc422f056e16d05c08e22434
+index 0000000..211de8a
 --- /dev/null
 +++ b/drivers/MiroDisplay/MiroDisplayFb.h
 @@ -0,0 +1,49 @@
@@ -464,7 +460,7 @@ index 0000000000000000000000000000000000000000..211de8ada2f65b9afc422f056e16d05c
 +uint32_t miro_fb_checksum(const miro_fb *fb);
 diff --git a/drivers/MiroDisplay/MiroDsiPanel.c b/drivers/MiroDisplay/MiroDsiPanel.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..0817f511544915bb40796440be2e0166e80f04bc
+index 0000000..0817f51
 --- /dev/null
 +++ b/drivers/MiroDisplay/MiroDsiPanel.c
 @@ -0,0 +1,171 @@
@@ -641,7 +637,7 @@ index 0000000000000000000000000000000000000000..0817f511544915bb40796440be2e0166
 +}
 diff --git a/drivers/MiroDisplay/MiroDsiPanel.h b/drivers/MiroDisplay/MiroDsiPanel.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..2e877b1a344a6f6a75d3743201c8620e1bfa7714
+index 0000000..2e877b1
 --- /dev/null
 +++ b/drivers/MiroDisplay/MiroDsiPanel.h
 @@ -0,0 +1,103 @@
@@ -750,7 +746,7 @@ index 0000000000000000000000000000000000000000..2e877b1a344a6f6a75d3743201c8620e
 +#endif // MIRO_DSI_PANEL_H
 diff --git a/drivers/MiroDisplay/MiroPanelBrightness.h b/drivers/MiroDisplay/MiroPanelBrightness.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..0f3a1c68b6a14d1894709c750429aedaa7ebea84
+index 0000000..0f3a1c6
 --- /dev/null
 +++ b/drivers/MiroDisplay/MiroPanelBrightness.h
 @@ -0,0 +1,125 @@
@@ -881,7 +877,7 @@ index 0000000000000000000000000000000000000000..0f3a1c68b6a14d1894709c750429aeda
 +#endif // MIRO_PANEL_BRIGHTNESS_H
 diff --git a/drivers/MiroDisplay/README.md b/drivers/MiroDisplay/README.md
 new file mode 100755
-index 0000000000000000000000000000000000000000..bf27ef108d6352676c53363478498b257e58c3ad
+index 0000000..bf27ef1
 --- /dev/null
 +++ b/drivers/MiroDisplay/README.md
 @@ -0,0 +1,46 @@
@@ -933,7 +929,7 @@ index 0000000000000000000000000000000000000000..bf27ef108d6352676c53363478498b25
 +- DSI/DSC/PHY bring-up, TE handling, and the DCS brightness writes that `bl_ctrl_dcs` implies.
 diff --git a/drivers/MiroDisplay/tests/check_miro_brightness.c b/drivers/MiroDisplay/tests/check_miro_brightness.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..4863597924fee4c77514ea1f40a27f20c6402282
+index 0000000..4863597
 --- /dev/null
 +++ b/drivers/MiroDisplay/tests/check_miro_brightness.c
 @@ -0,0 +1,35 @@
@@ -974,7 +970,7 @@ index 0000000000000000000000000000000000000000..4863597924fee4c77514ea1f40a27f20
 +}
 diff --git a/drivers/MiroDisplay/tests/check_miro_brightness.py b/drivers/MiroDisplay/tests/check_miro_brightness.py
 new file mode 100755
-index 0000000000000000000000000000000000000000..888be06d62f764bc8034c751cba05f9103d02401
+index 0000000..888be06
 --- /dev/null
 +++ b/drivers/MiroDisplay/tests/check_miro_brightness.py
 @@ -0,0 +1,38 @@
@@ -1018,7 +1014,7 @@ index 0000000000000000000000000000000000000000..888be06d62f764bc8034c751cba05f91
 +    sys.exit(main())
 diff --git a/drivers/MiroDisplay/tests/check_miro_display_facts.py b/drivers/MiroDisplay/tests/check_miro_display_facts.py
 new file mode 100755
-index 0000000000000000000000000000000000000000..95fe4d797536332a8888127d07982d161dddf648
+index 0000000..95fe4d7
 --- /dev/null
 +++ b/drivers/MiroDisplay/tests/check_miro_display_facts.py
 @@ -0,0 +1,109 @@
@@ -1133,7 +1129,7 @@ index 0000000000000000000000000000000000000000..95fe4d797536332a8888127d07982d16
 +    sys.exit(main())
 diff --git a/drivers/MiroDisplay/tests/check_miro_dsi_panel.c b/drivers/MiroDisplay/tests/check_miro_dsi_panel.c
 new file mode 100755
-index 0000000000000000000000000000000000000000..4998b386e36ba5d4044e21e6daa02f7de55bcd2c
+index 0000000..4998b38
 --- /dev/null
 +++ b/drivers/MiroDisplay/tests/check_miro_dsi_panel.c
 @@ -0,0 +1,132 @@
@@ -1271,7 +1267,7 @@ index 0000000000000000000000000000000000000000..4998b386e36ba5d4044e21e6daa02f7d
 +
 diff --git a/drivers/MiroDisplay/tests/fake_gop.c b/drivers/MiroDisplay/tests/fake_gop.c
 new file mode 100755
-index 0000000000000000000000000000000000000000..dd099e06360f04ea41e8853a11950a70fde4f6d7
+index 0000000..dd099e0
 --- /dev/null
 +++ b/drivers/MiroDisplay/tests/fake_gop.c
 @@ -0,0 +1,140 @@
@@ -1417,7 +1413,7 @@ index 0000000000000000000000000000000000000000..dd099e06360f04ea41e8853a11950a70
 +}
 diff --git a/drivers/MiroTouch/GccQupv.h b/drivers/MiroTouch/GccQupv.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..04c80999952e41144b91fcc52d334e033801f0fa
+index 0000000..04c8099
 --- /dev/null
 +++ b/drivers/MiroTouch/GccQupv.h
 @@ -0,0 +1,51 @@
@@ -1474,7 +1470,7 @@ index 0000000000000000000000000000000000000000..04c80999952e41144b91fcc52d334e03
 +#endif
 diff --git a/drivers/MiroTouch/MiroTouchBoard.h b/drivers/MiroTouch/MiroTouchBoard.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..9af7378deaf70a03186fa0f47639d7922fef5450
+index 0000000..9af7378
 --- /dev/null
 +++ b/drivers/MiroTouch/MiroTouchBoard.h
 @@ -0,0 +1,108 @@
@@ -1588,7 +1584,7 @@ index 0000000000000000000000000000000000000000..9af7378deaf70a03186fa0f47639d792
 +#endif /* MIRO_TOUCH_BOARD_H */
 diff --git a/drivers/MiroTouch/MiroTouchClock.c b/drivers/MiroTouch/MiroTouchClock.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..d389569116e61a88737ede5e977741dfd9e2ca55
+index 0000000..d389569
 --- /dev/null
 +++ b/drivers/MiroTouch/MiroTouchClock.c
 @@ -0,0 +1,73 @@
@@ -1667,7 +1663,7 @@ index 0000000000000000000000000000000000000000..d389569116e61a88737ede5e977741df
 +}
 diff --git a/drivers/MiroTouch/MiroTouchClock.h b/drivers/MiroTouch/MiroTouchClock.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..d2a23a8109b4b3ffad07a71bf081ebf1ef1d596b
+index 0000000..d2a23a8
 --- /dev/null
 +++ b/drivers/MiroTouch/MiroTouchClock.h
 @@ -0,0 +1,57 @@
@@ -1730,7 +1726,7 @@ index 0000000000000000000000000000000000000000..d2a23a8109b4b3ffad07a71bf081ebf1
 +#endif
 diff --git a/drivers/MiroTouch/MiroTouchSpi.c b/drivers/MiroTouch/MiroTouchSpi.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..ee6865de1f2221714fdbf457db97d6e613367c5d
+index 0000000..ee6865d
 --- /dev/null
 +++ b/drivers/MiroTouch/MiroTouchSpi.c
 @@ -0,0 +1,134 @@
@@ -1870,7 +1866,7 @@ index 0000000000000000000000000000000000000000..ee6865de1f2221714fdbf457db97d6e6
 +}
 diff --git a/drivers/MiroTouch/MiroTouchSpi.h b/drivers/MiroTouch/MiroTouchSpi.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..1d135e730e858b484b823614bab7e74830e37b93
+index 0000000..1d135e7
 --- /dev/null
 +++ b/drivers/MiroTouch/MiroTouchSpi.h
 @@ -0,0 +1,48 @@
@@ -1924,7 +1920,7 @@ index 0000000000000000000000000000000000000000..1d135e730e858b484b823614bab7e748
 +#endif /* MIRO_TOUCH_SPI_H */
 diff --git a/drivers/MiroTouch/README.md b/drivers/MiroTouch/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..1011c0fa4cd3a0172fb80a62cc4fc7ba8c853b87
+index 0000000..1011c0f
 --- /dev/null
 +++ b/drivers/MiroTouch/README.md
 @@ -0,0 +1,52 @@
@@ -1982,7 +1978,7 @@ index 0000000000000000000000000000000000000000..1011c0fa4cd3a0172fb80a62cc4fc7ba
 +
 diff --git a/drivers/MiroTouch/tests/check_miro_touch_facts.py b/drivers/MiroTouch/tests/check_miro_touch_facts.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3c4b9b7a1905b1d6499346232808603f3508c405
+index 0000000..3c4b9b7
 --- /dev/null
 +++ b/drivers/MiroTouch/tests/check_miro_touch_facts.py
 @@ -0,0 +1,122 @@
@@ -2110,7 +2106,7 @@ index 0000000000000000000000000000000000000000..3c4b9b7a1905b1d6499346232808603f
 +    sys.exit(main())
 diff --git a/drivers/MiroTouch/tests/fake_gcc.c b/drivers/MiroTouch/tests/fake_gcc.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..f78fd34f3dc0991491d21673d308b0970d438b5b
+index 0000000..f78fd34
 --- /dev/null
 +++ b/drivers/MiroTouch/tests/fake_gcc.c
 @@ -0,0 +1,149 @@
@@ -2265,7 +2261,7 @@ index 0000000000000000000000000000000000000000..f78fd34f3dc0991491d21673d308b097
 +}
 diff --git a/drivers/MiroTouch/tests/fake_geni_spi.c b/drivers/MiroTouch/tests/fake_geni_spi.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..3d486b10073c3a2d102264e6e9cff264e55a1c32
+index 0000000..3d486b1
 --- /dev/null
 +++ b/drivers/MiroTouch/tests/fake_geni_spi.c
 @@ -0,0 +1,219 @@
@@ -2490,7 +2486,7 @@ index 0000000000000000000000000000000000000000..3d486b10073c3a2d102264e6e9cff264
 +}
 diff --git a/drivers/MiroUfs/DarwinMap.h b/drivers/MiroUfs/DarwinMap.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..b6e5b0d2e055ed14cc3b8e36d16149a8ba5c471c
+index 0000000..b6e5b0d
 --- /dev/null
 +++ b/drivers/MiroUfs/DarwinMap.h
 @@ -0,0 +1,90 @@
@@ -2586,7 +2582,7 @@ index 0000000000000000000000000000000000000000..b6e5b0d2e055ed14cc3b8e36d16149a8
 +} // namespace dwmap
 diff --git a/drivers/MiroUfs/DwExtentMap.h b/drivers/MiroUfs/DwExtentMap.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..d982a7d9be735f3185d91f315740fce69fe3061f
+index 0000000..d982a7d
 --- /dev/null
 +++ b/drivers/MiroUfs/DwExtentMap.h
 @@ -0,0 +1,203 @@
@@ -2794,10 +2790,19 @@ index 0000000000000000000000000000000000000000..d982a7d9be735f3185d91f315740fce6
 +
 +} // namespace dwmap
 diff --git a/drivers/MiroUfs/MiroUfs.cpp b/drivers/MiroUfs/MiroUfs.cpp
-index f785ea08f3f08d6926c6d5120cb69862272e89ea..b4b45e4375c82f3172b562bc41eadc752f782bd2 100644
+index f785ea0..cbfe68f 100644
 --- a/drivers/MiroUfs/MiroUfs.cpp
 +++ b/drivers/MiroUfs/MiroUfs.cpp
-@@ -47,6 +47,8 @@ extern const uint8_t verified_root_key[];
+@@ -13,6 +13,8 @@
+ // out entirely, so the driver links without the base class and the prelinked kext stays where it is.
+ #if !defined(XNU_NATIVE_UFS_PROBE_ONLY) || !(XNU_NATIVE_UFS_PROBE_ONLY)
+ #include <IOKit/storage/IOBlockStorageDevice.h>
++#include <IOKit/storage/IOBlockStorageDriver.h>
++#include <IOKit/storage/IOGUIDPartitionScheme.h>
+ #define NATIVE_UFS_BLOCK_DEVICE 1
+ #endif
+ #include <libkern/crypto/sha2.h>
+@@ -47,6 +49,8 @@ extern const uint8_t verified_root_key[];
  #include "RootDiagnostics.h"
  #include "TransferPoll.h"
  #include "SmmuTakeover.h"
@@ -2806,7 +2811,15 @@ index f785ea08f3f08d6926c6d5120cb69862272e89ea..b4b45e4375c82f3172b562bc41eadc75
  
  static UfsRootDiagnostics gRootDiagnostic;
  static bool gRootDiagnosticEnabled;
-@@ -1973,6 +1975,105 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
+@@ -1738,6 +1742,7 @@ class NativeUfsBlock : public IOBlockStorageDevice {
+   char label[32] = {};
+   uint8_t *bounce = nullptr;
+   IOLock *windowLock = nullptr;
++  IOBlockStorageDriver *storageDriver = nullptr;
+   bool online = false;
+ #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+   struct vr_view verified = {};
+@@ -1973,6 +1978,105 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
  }
  #endif
  
@@ -2912,7 +2925,46 @@ index f785ea08f3f08d6926c6d5120cb69862272e89ea..b4b45e4375c82f3172b562bc41eadc75
  bool NativeUfsBlock::start (IOService *provider)
  {
    if (!bounce || !windowLock || !IOBlockStorageDevice::start (provider)) {
-@@ -1991,7 +2092,27 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+@@ -1980,6 +2084,38 @@ bool NativeUfsBlock::start (IOService *provider)
+   }
+   online = true;
+   registerService ();
++
++  // IOStorageFamily is linked into this kernel from source, so its Info.plist personalities are
++  // not present and IOService matching will not instantiate the driver. Attach it here; the
++  // driver publishes the IOMedia that the partition schemes bind to.
++  if (!storageDriver) {
++    storageDriver = new IOBlockStorageDriver;
++    if (!storageDriver || !storageDriver->init ()) {
++      IOLog ("NativeUfs: IOBlockStorageDriver init failed for %s\n", label);
++      if (storageDriver) { storageDriver->release (); storageDriver = nullptr; }
++    } else if (!storageDriver->attach (this) || !storageDriver->start (this)) {
++      IOLog ("NativeUfs: IOBlockStorageDriver attach/start failed for %s\n", label);
++      storageDriver->detach (this);
++      storageDriver->release ();
++      storageDriver = nullptr;
++    } else {
++      IOLog ("NativeUfs: IOBlockStorageDriver started for %s\n", label);
++      // The storage family's Info.plist personalities are not present in a built-in
++      // copy, so the GPT scheme does not match by itself. Attach it to the whole media.
++      IOMedia *media = storageDriver->getMediaObject ();
++      if (media) {
++        IOGUIDPartitionScheme *scheme = new IOGUIDPartitionScheme;
++        if (!scheme || !scheme->init () || !scheme->attach (media) || !scheme->start (media)) {
++          IOLog ("NativeUfs: IOGUIDPartitionScheme start failed for %s\n", label);
++          if (scheme) { scheme->detach (media); scheme->release (); }
++        } else {
++          IOLog ("NativeUfs: IOGUIDPartitionScheme started for %s\n", label);
++        }
++      } else {
++        IOLog ("NativeUfs: storage driver exposed no IOMedia for %s\n", label);
++      }
++    }
++  }
+   return true;
+ }
+ 
+@@ -1991,7 +2127,27 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
      return kIOReturnBadArgument;
    }
    if (buffer->getDirection () != kIODirectionIn) {
@@ -2941,7 +2993,7 @@ index f785ea08f3f08d6926c6d5120cb69862272e89ea..b4b45e4375c82f3172b562bc41eadc75
    }
    if (!online) {
      return kIOReturnNotReady;
-@@ -2006,7 +2127,12 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+@@ -2006,7 +2162,12 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
      void unlock () { IOLockUnlock (mutex); }
      IOReturn read (uint64_t lba, uint32_t blocks, void *out) {
        uint64_t t0 = timerTicks ();
@@ -2955,7 +3007,7 @@ index f785ea08f3f08d6926c6d5120cb69862272e89ea..b4b45e4375c82f3172b562bc41eadc75
        __atomic_fetch_add (&native_ufs_read_ticks, timerTicks () - t0, __ATOMIC_RELAXED);
        return r;
      }
-@@ -2524,6 +2650,28 @@ bool NativeUfs::start (IOService *provider)
+@@ -2524,6 +2685,28 @@ bool NativeUfs::start (IOService *provider)
  }
  
  #ifdef NATIVE_UFS_BLOCK_DEVICE
@@ -2984,7 +3036,7 @@ index f785ea08f3f08d6926c6d5120cb69862272e89ea..b4b45e4375c82f3172b562bc41eadc75
  // Boot the root image's windows as block devices. Soft-fails (logs, publishes nothing).
  bool NativeUfs::startRoot (IOService *provider)
  {
-@@ -2536,12 +2684,21 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -2536,12 +2719,21 @@ bool NativeUfs::startRoot (IOService *provider)
    }
    native_ufs_root_step = 2;
    RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
@@ -3009,7 +3061,7 @@ index f785ea08f3f08d6926c6d5120cb69862272e89ea..b4b45e4375c82f3172b562bc41eadc75
    if (layout->manifestStatus != 0) {
      rootDiagnosticFailure ("root manifest rejected");
 diff --git a/drivers/MiroUfs/RootCommands.h b/drivers/MiroUfs/RootCommands.h
-index e786792036a14d941a659d8ff6b60c22430399ff..59b37cf5714efe8934c6e5b7b5cbbc8d783d9815 100644
+index e786792..59b37cf 100644
 --- a/drivers/MiroUfs/RootCommands.h
 +++ b/drivers/MiroUfs/RootCommands.h
 @@ -348,6 +348,26 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
@@ -3040,7 +3092,7 @@ index e786792036a14d941a659d8ff6b60c22430399ff..59b37cf5714efe8934c6e5b7b5cbbc8d
  static IOReturn hostSyncCache (void)
  {
 diff --git a/drivers/MiroUfs/RootLayout.h b/drivers/MiroUfs/RootLayout.h
-index 9f39f0f5bdda6dc6a9317dc52916aad9c3421703..2d3a7e325dca686323410812f65c3fe5c303213c 100644
+index 9f39f0f..2d3a7e3 100644
 --- a/drivers/MiroUfs/RootLayout.h
 +++ b/drivers/MiroUfs/RootLayout.h
 @@ -30,6 +30,11 @@ struct RootLayout {
@@ -3067,7 +3119,7 @@ index 9f39f0f5bdda6dc6a9317dc52916aad9c3421703..2d3a7e325dca686323410812f65c3fe5
      return false;
    }
 diff --git a/dts/miro.dts b/dts/miro.dts
-index 63154ce6be65b25f02da1b3061ff1d8d5eca9289..d1e5f417dba761303e85bef3babde450830b2c56 100644
+index 63154ce..d1e5f41 100644
 --- a/dts/miro.dts
 +++ b/dts/miro.dts
 @@ -36,6 +36,11 @@
@@ -3083,7 +3135,7 @@ index 63154ce6be65b25f02da1b3061ff1d8d5eca9289..d1e5f417dba761303e85bef3babde450
      /* Distributor + one 2 MiB redistributor region: 8 cores at a 0x40000 stride. */
      reg = <0x0 0x16000000 0x0 0x10000>, <0x0 0x16080000 0x0 0x200000>;
 diff --git a/package/BootFaultProbe.c b/package/BootFaultProbe.c
-index b7812a657d368e6024223b93787bb211b053f69e..27b5cab2f00be353f701870d61ddbee9d8217d4d 100644
+index b7812a6..27b5cab 100644
 --- a/package/BootFaultProbe.c
 +++ b/package/BootFaultProbe.c
 @@ -8,6 +8,7 @@
@@ -3104,7 +3156,7 @@ index b7812a657d368e6024223b93787bb211b053f69e..27b5cab2f00be353f701870d61ddbee9
   int thrown=0;
   while(scanned<(160ull<<20) && (best<2 || !thrown)) {
 diff --git a/package/BootLog.c b/package/BootLog.c
-index 7bb7262b9c4f7e7b78880b09363d3fb2719dfd77..2298cfdc1eec48649fe79c794b98a737ae32d259 100644
+index 7bb7262..2298cfd 100644
 --- a/package/BootLog.c
 +++ b/package/BootLog.c
 @@ -6,6 +6,7 @@
@@ -3470,7 +3522,7 @@ index 7bb7262b9c4f7e7b78880b09363d3fb2719dfd77..2298cfdc1eec48649fe79c794b98a737
 +  PE_kputc = miro_kputc_bridge;
 +}
 diff --git a/package/LegacyDisplayProbe.cpp b/package/LegacyDisplayProbe.cpp
-index 09c49c40c432412b0b7f362dd0305ab4713b2b48..b2df4d3931235a85f196e85f36d33f0f1f8b63eb 100644
+index 09c49c4..b2df4d3 100644
 --- a/package/LegacyDisplayProbe.cpp
 +++ b/package/LegacyDisplayProbe.cpp
 @@ -29,7 +29,7 @@ static IOService *activeLegacyDisplay;
@@ -3761,7 +3813,7 @@ index 09c49c40c432412b0b7f362dd0305ab4713b2b48..b2df4d3931235a85f196e85f36d33f0f
 +}
 diff --git a/package/MiroDisplayProbe.c b/package/MiroDisplayProbe.c
 new file mode 100755
-index 0000000000000000000000000000000000000000..02ee93c1b40f73cae41813548af9a901390afed4
+index 0000000..02ee93c
 --- /dev/null
 +++ b/package/MiroDisplayProbe.c
 @@ -0,0 +1,83 @@
@@ -3850,7 +3902,7 @@ index 0000000000000000000000000000000000000000..02ee93c1b40f73cae41813548af9a901
 +}
 diff --git a/package/MiroTouchProbe.c b/package/MiroTouchProbe.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..af6fbf08f1a8bc2dc3ff1d8f71e85b9d22f9acba
+index 0000000..af6fbf0
 --- /dev/null
 +++ b/package/MiroTouchProbe.c
 @@ -0,0 +1,224 @@
@@ -4079,7 +4131,7 @@ index 0000000000000000000000000000000000000000..af6fbf08f1a8bc2dc3ff1d8f71e85b9d
 +	}
 +}
 diff --git a/package/QcomUsbProbe.c b/package/QcomUsbProbe.c
-index f2fadba1996d8f600b044f5372905257c55e6885..2eaff04b857c842fb86278edaa0d161c79375ae7 100644
+index f2fadba..2eaff04 100644
 --- a/package/QcomUsbProbe.c
 +++ b/package/QcomUsbProbe.c
 @@ -33,6 +33,7 @@
@@ -4109,14 +4161,14 @@ index f2fadba1996d8f600b044f5372905257c55e6885..2eaff04b857c842fb86278edaa0d161c
  STARTUP(KPRINTF, STARTUP_RANK_LAST, qcom_usb_probe_early);
 diff --git a/package/UniXNUPkg b/package/UniXNUPkg
 new file mode 120000
-index 0000000000000000000000000000000000000000..66657b3ff811d8e2f90fea4ecefd84a7497192f0
+index 0000000..66657b3
 --- /dev/null
 +++ b/package/UniXNUPkg
 @@ -0,0 +1 @@
 +/home/zhyukun/k80pro/unixnu/package/UniXNUPkg
 \ No newline at end of file
 diff --git a/patches/xnu/03-owner-cache-bringup.patch b/patches/xnu/03-owner-cache-bringup.patch
-index c0431278bb56533cd0bc82d5b4634b8d3cf77588..60d3058495423dc6dfaa8cf57ecfee9f3b88b7dc 100644
+index c043127..60d3058 100644
 --- a/patches/xnu/03-owner-cache-bringup.patch
 +++ b/patches/xnu/03-owner-cache-bringup.patch
 @@ -802,7 +802,7 @@
@@ -4146,7 +4198,7 @@ index c0431278bb56533cd0bc82d5b4634b8d3cf77588..60d3058495423dc6dfaa8cf57ecfee9f
  +	}
 diff --git a/patches/xnu/07-non-apple-start-hazards.patch b/patches/xnu/07-non-apple-start-hazards.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..022280ee52fbbf30a96cdab2c79c8093464c0cc9
+index 0000000..022280e
 --- /dev/null
 +++ b/patches/xnu/07-non-apple-start-hazards.patch
 @@ -0,0 +1,85 @@
@@ -4237,7 +4289,7 @@ index 0000000000000000000000000000000000000000..022280ee52fbbf30a96cdab2c79c8093
 + 	bne		.
 diff --git a/patches/xnu/08-c-world-badges.patch b/patches/xnu/08-c-world-badges.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..185d6e12c42a6705ef02fe5c5b0ebcd3827b7075
+index 0000000..185d6e1
 --- /dev/null
 +++ b/patches/xnu/08-c-world-badges.patch
 @@ -0,0 +1,132 @@
@@ -4375,7 +4427,7 @@ index 0000000000000000000000000000000000000000..185d6e12c42a6705ef02fe5c5b0ebcd3
 + /*
 diff --git a/patches/xnu/09-kprintf-to-screen.patch b/patches/xnu/09-kprintf-to-screen.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..9521dacf2187b4351c0a9d2ed11f3ff1c46ce2e2
+index 0000000..9521dac
 --- /dev/null
 +++ b/patches/xnu/09-kprintf-to-screen.patch
 @@ -0,0 +1,22 @@
@@ -4403,7 +4455,7 @@ index 0000000000000000000000000000000000000000..9521dacf2187b4351c0a9d2ed11f3ff1
 + 
 diff --git a/patches/xnu/10-entry-proof.patch b/patches/xnu/10-entry-proof.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..df8150a0b529bb36a5ba402bacfb16dae9f000b7
+index 0000000..df8150a
 --- /dev/null
 +++ b/patches/xnu/10-entry-proof.patch
 @@ -0,0 +1,174 @@
@@ -4583,7 +4635,7 @@ index 0000000000000000000000000000000000000000..df8150a0b529bb36a5ba402bacfb16da
 + /*
 diff --git a/patches/xnu/10-miro-fb-early-console.patch b/patches/xnu/10-miro-fb-early-console.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..3730044809e610049b82853d6e11b6bded23b855
+index 0000000..3730044
 --- /dev/null
 +++ b/patches/xnu/10-miro-fb-early-console.patch
 @@ -0,0 +1,29 @@
@@ -4618,7 +4670,7 @@ index 0000000000000000000000000000000000000000..3730044809e610049b82853d6e11b6bd
 + 		patch_low_glo();
 diff --git a/patches/xnu/11-boot-phases.patch b/patches/xnu/11-boot-phases.patch
 new file mode 100755
-index 0000000000000000000000000000000000000000..bfc0c9a8476329a021a9f39f6bf74174a9b14763
+index 0000000..bfc0c9a
 --- /dev/null
 +++ b/patches/xnu/11-boot-phases.patch
 @@ -0,0 +1,24 @@
@@ -4648,7 +4700,7 @@ index 0000000000000000000000000000000000000000..bfc0c9a8476329a021a9f39f6bf74174
 + 		kprintf("%s: reached phase %d\n", __func__, upto);
 diff --git a/patches/xnu/11-miro-fb-replay-on-panic.patch b/patches/xnu/11-miro-fb-replay-on-panic.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..f0030ecea4def023c718b0d8e53ea3d77a56dd3a
+index 0000000..f0030ec
 --- /dev/null
 +++ b/patches/xnu/11-miro-fb-replay-on-panic.patch
 @@ -0,0 +1,45 @@
@@ -4699,7 +4751,7 @@ index 0000000000000000000000000000000000000000..f0030ecea4def023c718b0d8e53ea3d7
 + 	va_start(panic_str_args, str);
 diff --git a/patches/xnu/12-miro-early-heartbeat.patch b/patches/xnu/12-miro-early-heartbeat.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..a7473e3e8eb29dc20988590da7546d4b05aca01b
+index 0000000..a7473e3
 --- /dev/null
 +++ b/patches/xnu/12-miro-early-heartbeat.patch
 @@ -0,0 +1,31 @@
@@ -4736,7 +4788,7 @@ index 0000000000000000000000000000000000000000..a7473e3e8eb29dc20988590da7546d4b
 + 	arm_slide_rebase_and_sign_image();
 diff --git a/patches/xnu/13-drop-oslar.patch b/patches/xnu/13-drop-oslar.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..e5cc5775d5094767e0278e536b7257574e9017eb
+index 0000000..e5cc577
 --- /dev/null
 +++ b/patches/xnu/13-drop-oslar.patch
 @@ -0,0 +1,35 @@
@@ -4777,7 +4829,7 @@ index 0000000000000000000000000000000000000000..e5cc5775d5094767e0278e536b725757
 + 	mov		x20, x0
 diff --git a/patches/xnu/14-vbar-physical.patch b/patches/xnu/14-vbar-physical.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..acf86514ec21a5759e906144023d5af5739ea52f
+index 0000000..acf8651
 --- /dev/null
 +++ b/patches/xnu/14-vbar-physical.patch
 @@ -0,0 +1,34 @@
@@ -4817,7 +4869,7 @@ index 0000000000000000000000000000000000000000..acf86514ec21a5759e906144023d5af5
 + 	// in ml_parse_cpu_topology(), which happens later in bootstrap.
 diff --git a/patches/xnu/15-early-exception-vector.patch b/patches/xnu/15-early-exception-vector.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..5f898cb6e332b8474ba2a16552008e0007fdfb91
+index 0000000..5f898cb
 --- /dev/null
 +++ b/patches/xnu/15-early-exception-vector.patch
 @@ -0,0 +1,114 @@
@@ -4937,7 +4989,7 @@ index 0000000000000000000000000000000000000000..5f898cb6e332b8474ba2a16552008e00
 + #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR)
 diff --git a/patches/xnu/16-keep-firmware-vbar.patch b/patches/xnu/16-keep-firmware-vbar.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..0a545a3d0e80e6434b9da2e4593d9c2aeb9d7861
+index 0000000..0a545a3
 --- /dev/null
 +++ b/patches/xnu/16-keep-firmware-vbar.patch
 @@ -0,0 +1,34 @@
@@ -4977,7 +5029,7 @@ index 0000000000000000000000000000000000000000..0a545a3d0e80e6434b9da2e4593d9c2a
 + 	// We may not actually be booting from ordinal CPU 0, so this register will be updated
 diff --git a/patches/xnu/17-miro-fault-ladder.patch b/patches/xnu/17-miro-fault-ladder.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..54be972694eef15e75dd702ef499f105f5eaeaea
+index 0000000..54be972
 --- /dev/null
 +++ b/patches/xnu/17-miro-fault-ladder.patch
 @@ -0,0 +1,268 @@
@@ -5251,7 +5303,7 @@ index 0000000000000000000000000000000000000000..54be972694eef15e75dd702ef499f105
 + 
 diff --git a/patches/xnu/18-miro-vector-hook.patch b/patches/xnu/18-miro-vector-hook.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..3a275187a5cc24001223127f2ee3d8b3c562ebf4
+index 0000000..3a27518
 --- /dev/null
 +++ b/patches/xnu/18-miro-vector-hook.patch
 @@ -0,0 +1,22 @@
@@ -5279,7 +5331,7 @@ index 0000000000000000000000000000000000000000..3a275187a5cc24001223127f2ee3d8b3
 + 	mov	x14, #0xA500
 diff --git a/patches/xnu/19-miro-big-mem-bootstrap.patch b/patches/xnu/19-miro-big-mem-bootstrap.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..aa51302c7d17f99dea109a548f25ccf23eb991aa
+index 0000000..aa51302
 --- /dev/null
 +++ b/patches/xnu/19-miro-big-mem-bootstrap.patch
 @@ -0,0 +1,77 @@
@@ -5362,7 +5414,7 @@ index 0000000000000000000000000000000000000000..aa51302c7d17f99dea109a548f25ccf2
 + 	b		common_start
 diff --git a/patches/xnu/20-miro-panic-backtrace.patch b/patches/xnu/20-miro-panic-backtrace.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..cd99607b04d2dd8a778f630a403b8b33778271ea
+index 0000000..cd99607
 --- /dev/null
 +++ b/patches/xnu/20-miro-panic-backtrace.patch
 @@ -0,0 +1,70 @@
@@ -5438,7 +5490,7 @@ index 0000000000000000000000000000000000000000..cd99607b04d2dd8a778f630a403b8b33
 + #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR)
 diff --git a/patches/xnu/21-miro-panic-preprint.patch b/patches/xnu/21-miro-panic-preprint.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..4e5c108f7d88ecdc0d46af80e728d829edd5d7db
+index 0000000..4e5c108
 --- /dev/null
 +++ b/patches/xnu/21-miro-panic-preprint.patch
 @@ -0,0 +1,22 @@
@@ -5466,7 +5518,7 @@ index 0000000000000000000000000000000000000000..4e5c108f7d88ecdc0d46af80e728d829
 + #endif
 diff --git a/patches/xnu/22-miro-panic-selftest.patch b/patches/xnu/22-miro-panic-selftest.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..8d9f1ac079a68b0b246a2c98f3f247cf96c4ebc3
+index 0000000..8d9f1ac
 --- /dev/null
 +++ b/patches/xnu/22-miro-panic-selftest.patch
 @@ -0,0 +1,22 @@
@@ -5494,7 +5546,7 @@ index 0000000000000000000000000000000000000000..8d9f1ac079a68b0b246a2c98f3f247cf
 + 		/* Do we want a serial keyboard and/or console? */
 diff --git a/patches/xnu/23-miro-kprintf-redirect.patch b/patches/xnu/23-miro-kprintf-redirect.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..1c3b97f797a6ed4e426de7730f063bb7fb07c07e
+index 0000000..1c3b97f
 --- /dev/null
 +++ b/patches/xnu/23-miro-kprintf-redirect.patch
 @@ -0,0 +1,35 @@
@@ -5535,7 +5587,7 @@ index 0000000000000000000000000000000000000000..1c3b97f797a6ed4e426de7730f063bb7
 + // Do this early, so other code can depend on whether kprintf is enabled.
 diff --git a/patches/xnu/24-miro-kprintf-enable.patch b/patches/xnu/24-miro-kprintf-enable.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..28194093400312cb203ee6a1c4e4fc1cb1fd26f9
+index 0000000..2819409
 --- /dev/null
 +++ b/patches/xnu/24-miro-kprintf-enable.patch
 @@ -0,0 +1,21 @@
@@ -5562,7 +5614,7 @@ index 0000000000000000000000000000000000000000..28194093400312cb203ee6a1c4e4fc1c
 + 	{
 diff --git a/patches/xnu/25-miro-kprintf-redirect-early.patch b/patches/xnu/25-miro-kprintf-redirect-early.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..457eaf7ab534bab8f7eda384fb14426b5312c2be
+index 0000000..457eaf7
 --- /dev/null
 +++ b/patches/xnu/25-miro-kprintf-redirect-early.patch
 @@ -0,0 +1,18 @@
@@ -5586,7 +5638,7 @@ index 0000000000000000000000000000000000000000..457eaf7ab534bab8f7eda384fb14426b
 + 	{
 diff --git a/patches/xnu/26-miro-kprintf-bridge-at-init.patch b/patches/xnu/26-miro-kprintf-bridge-at-init.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..306466c634a9ddd4e33e4128b625fd7d34d8bc2e
+index 0000000..306466c
 --- /dev/null
 +++ b/patches/xnu/26-miro-kprintf-bridge-at-init.patch
 @@ -0,0 +1,33 @@
@@ -5625,7 +5677,7 @@ index 0000000000000000000000000000000000000000..306466c634a9ddd4e33e4128b625fd7d
 + 
 diff --git a/patches/xnu/27-miro-early-fb-l3-reserve.patch b/patches/xnu/27-miro-early-fb-l3-reserve.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..27ab77064f64531ffb7246ac0668812b66436bbf
+index 0000000..27ab770
 --- /dev/null
 +++ b/patches/xnu/27-miro-early-fb-l3-reserve.patch
 @@ -0,0 +1,18 @@
@@ -5649,7 +5701,7 @@ index 0000000000000000000000000000000000000000..27ab77064f64531ffb7246ac0668812b
 + 	cpu_l1_tte = cpu_tte + ((va_l1 & ARM_TT_L1_INDEX_MASK) >> ARM_TT_L1_SHIFT);
 diff --git a/patches/xnu/28-miro-diag-dots-bottom.patch b/patches/xnu/28-miro-diag-dots-bottom.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..8326b3d3465cb29f7fdfee856ec65d2f7784a636
+index 0000000..8326b3d
 --- /dev/null
 +++ b/patches/xnu/28-miro-diag-dots-bottom.patch
 @@ -0,0 +1,105 @@
@@ -5760,7 +5812,7 @@ index 0000000000000000000000000000000000000000..8326b3d3465cb29f7fdfee856ec65d2f
 + 					uint32_t *ln = df + (uintptr_t)(268 + k) * (drb / 4);
 diff --git a/patches/xnu/29-miro-trustcache-runtime.patch b/patches/xnu/29-miro-trustcache-runtime.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..e8a7ff07e550c51ab9ecb2520d56f8238464fc45
+index 0000000..e8a7ff0
 --- /dev/null
 +++ b/patches/xnu/29-miro-trustcache-runtime.patch
 @@ -0,0 +1,1197 @@
@@ -6963,7 +7015,7 @@ index 0000000000000000000000000000000000000000..e8a7ff07e550c51ab9ecb2520d56f823
 + 
 diff --git a/patches/xnu/30-miro-darwin26.patch b/patches/xnu/30-miro-darwin26.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..b4b3deaaba62a30bc1f15524f6047d84d025defa
+index 0000000..b4b3dea
 --- /dev/null
 +++ b/patches/xnu/30-miro-darwin26.patch
 @@ -0,0 +1,2531 @@
@@ -9498,9 +9550,35 @@ index 0000000000000000000000000000000000000000..b4b3deaaba62a30bc1f15524f6047d84
 + 
 + #define BCM2837
 + #define ARM_ARCH_TIMER
+diff --git a/patches/xnu/31-miro-no-amfi-trustcache.patch b/patches/xnu/31-miro-no-amfi-trustcache.patch
+new file mode 100644
+index 0000000..ad835d7
+--- /dev/null
++++ b/patches/xnu/31-miro-no-amfi-trustcache.patch
+@@ -0,0 +1,20 @@
++diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
++--- a/bsd/kern/kern_trustcache.c
+++++ b/bsd/kern/kern_trustcache.c
++@@ -1197,6 +1197,16 @@
++ 	if (trust_cache_rt == NULL) {
++ 		return;
++ 	}
+++	/*
+++	 * miro: 本板不 prelink AMFI（board.toml 关掉 early security），amfi 恒为 NULL。
+++	 * 但 ADT 若带 chosen/memory-map/TrustCache 节点，后面 amfi->TrustCache.loadModule
+++	 * 会空指针数据中止（QEMU 实测 far=0x120）。板级无 AMFI 桥接、代码签名已关
+++	 * （miro-no-cs=1），直接跳过静态信任缓存加载。
+++	 */
+++	if (amfi == NULL) {
+++		printf("miro: no AMFI bridge, skipping static trust cache load\n");
+++		return;
+++	}
++ 
++ 	int err = SecureDTLookupEntry(NULL, "chosen/memory-map", &memory_map);
++ 	if (err != kSuccess) {
 diff --git a/patches/xnu/disabled/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..45465eb59ac13fa6fcadce57ad100fac9be996e1
+index 0000000..45465eb
 --- /dev/null
 +++ b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 @@ -0,0 +1,124 @@
@@ -9630,7 +9708,7 @@ index 0000000000000000000000000000000000000000..45465eb59ac13fa6fcadce57ad100fac
 + 		blob->csb_entitlements = NULL;
 diff --git a/patches/xnu/disabled/03-owner-cache-bringup.patch b/patches/xnu/disabled/03-owner-cache-bringup.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..60d3058495423dc6dfaa8cf57ecfee9f3b88b7dc
+index 0000000..60d3058
 --- /dev/null
 +++ b/patches/xnu/disabled/03-owner-cache-bringup.patch
 @@ -0,0 +1,1039 @@
@@ -10675,7 +10753,7 @@ index 0000000000000000000000000000000000000000..60d3058495423dc6dfaa8cf57ecfee9f
 + 
 diff --git a/patches/xnu/disabled/05-launchd-job-policy.patch b/patches/xnu/disabled/05-launchd-job-policy.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..c717cf150143f73d6551c4e143a8717241c41669
+index 0000000..c717cf1
 --- /dev/null
 +++ b/patches/xnu/disabled/05-launchd-job-policy.patch
 @@ -0,0 +1,27 @@
@@ -10708,7 +10786,7 @@ index 0000000000000000000000000000000000000000..c717cf150143f73d6551c4e143a87172
 + #if CONFIG_MEMORYSTATUS
 diff --git a/patches/xnu/disabled/18-miro-vector-hook.patch b/patches/xnu/disabled/18-miro-vector-hook.patch
 new file mode 100644
-index 0000000000000000000000000000000000000000..f54f5c19c279336d41b5f421f580aff45805ad5d
+index 0000000..f54f5c1
 --- /dev/null
 +++ b/patches/xnu/disabled/18-miro-vector-hook.patch
 @@ -0,0 +1,73 @@
@@ -10785,33 +10863,8 @@ index 0000000000000000000000000000000000000000..f54f5c19c279336d41b5f421f580aff4
 + 	EL1_SP1_VECTOR
 + 	adrp	x1, fleh_serror_sp1@page
 + 	add		x1, x1, fleh_serror_sp1@pageoff
-diff --git a/patches/xnu/31-miro-no-amfi-trustcache.patch b/patches/xnu/31-miro-no-amfi-trustcache.patch
-new file mode 100644
---- /dev/null
-+++ b/patches/xnu/31-miro-no-amfi-trustcache.patch
-@@ -0,0 +1,20 @@
-+diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
-+--- a/bsd/kern/kern_trustcache.c
-++++ b/bsd/kern/kern_trustcache.c
-+@@ -1197,6 +1197,16 @@
-+ 	if (trust_cache_rt == NULL) {
-+ 		return;
-+ 	}
-++	/*
-++	 * miro: 本板不 prelink AMFI（board.toml 关掉 early security），amfi 恒为 NULL。
-++	 * 但 ADT 若带 chosen/memory-map/TrustCache 节点，后面 amfi->TrustCache.loadModule
-++	 * 会空指针数据中止（QEMU 实测 far=0x120）。板级无 AMFI 桥接、代码签名已关
-++	 * （miro-no-cs=1），直接跳过静态信任缓存加载。
-++	 */
-++	if (amfi == NULL) {
-++		printf("miro: no AMFI bridge, skipping static trust cache load\n");
-++		return;
-++	}
-+ 
-+ 	int err = SecureDTLookupEntry(NULL, "chosen/memory-map", &memory_map);
-+ 	if (err != kSuccess) {
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f87c1aa8e7bfe8c99b6e56fe597438f1235..4938399fc146540789af7c7955049d0fc1363eb0 100644
+index d24a9f8..85db35b 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
 @@ -1,8 +1,36 @@
@@ -10859,7 +10912,7 @@ index d24a9f87c1aa8e7bfe8c99b6e56fe597438f1235..4938399fc146540789af7c7955049d0f
 +# 28-miro-diag-dots-bottom.patch
 +# 29-miro-trustcache-runtime.patch
 diff --git a/scripts/build-arm-driver.py b/scripts/build-arm-driver.py
-index 864d664d4cf39a2a0fe43b9c2f74926f01a8dd2a..36e6c5aa401acb0c4b029b25fd8ad6f9777853cc 100755
+index 864d664..36e6c5a 100755
 --- a/scripts/build-arm-driver.py
 +++ b/scripts/build-arm-driver.py
 @@ -79,7 +79,7 @@ while index < len(arguments):
@@ -10891,7 +10944,7 @@ index 864d664d4cf39a2a0fe43b9c2f74926f01a8dd2a..36e6c5aa401acb0c4b029b25fd8ad6f9
  archive.unlink(missing_ok=True)
 diff --git a/scripts/build-miro-display-probe.py b/scripts/build-miro-display-probe.py
 new file mode 100755
-index 0000000000000000000000000000000000000000..65f345a014967359139c234f7347797ac9fdbea4
+index 0000000..65f345a
 --- /dev/null
 +++ b/scripts/build-miro-display-probe.py
 @@ -0,0 +1,82 @@
@@ -10979,7 +11032,7 @@ index 0000000000000000000000000000000000000000..65f345a014967359139c234f7347797a
 +    print(f'  {obj.name} {obj.stat().st_size} B')
 diff --git a/scripts/build-miro-legacy-display.py b/scripts/build-miro-legacy-display.py
 new file mode 100755
-index 0000000000000000000000000000000000000000..ea172fda47d577fa9dea89e6909102ec53da0265
+index 0000000..ea172fd
 --- /dev/null
 +++ b/scripts/build-miro-legacy-display.py
 @@ -0,0 +1,293 @@
@@ -11277,7 +11330,7 @@ index 0000000000000000000000000000000000000000..ea172fda47d577fa9dea89e6909102ec
 +}, indent=2) + '\n')
 +print(f'published {archive.relative_to(TREE)} ({archive.stat().st_size} B)')
 diff --git a/scripts/build-miro-platform-power.py b/scripts/build-miro-platform-power.py
-index f0a499641ac5afe21b48d56853788d3e39f86c41..d024b602a927d38d2e0b6a58544fdf05e43ed480 100755
+index f0a4996..d024b60 100755
 --- a/scripts/build-miro-platform-power.py
 +++ b/scripts/build-miro-platform-power.py
 @@ -15,6 +15,15 @@ import struct
@@ -11337,7 +11390,7 @@ index f0a499641ac5afe21b48d56853788d3e39f86c41..d024b602a927d38d2e0b6a58544fdf05
  
  # sheng removes the mod_init functor section and globalizes the static initializer with objcopy;
 diff --git a/scripts/build-miro-ram-block.py b/scripts/build-miro-ram-block.py
-index 3d7a0c3f1ff74858221644a71e965625c986f1a3..7b0f1c9290da477385ad6b9288bca76f1006e635 100755
+index 3d7a0c3..7b0f1c9 100755
 --- a/scripts/build-miro-ram-block.py
 +++ b/scripts/build-miro-ram-block.py
 @@ -39,7 +39,8 @@ extern "C" int native_verified_block_manifest_sha384(int, const char *, unsigned
@@ -11352,7 +11405,7 @@ index 3d7a0c3f1ff74858221644a71e965625c986f1a3..7b0f1c9290da477385ad6b9288bca76f
      raise SystemExit(result.stderr[-2000:])
 diff --git a/scripts/build-miro-touch-probe.py b/scripts/build-miro-touch-probe.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..57498669f00b868a1353907f754e7db47ddb02ad
+index 0000000..5749866
 --- /dev/null
 +++ b/scripts/build-miro-touch-probe.py
 @@ -0,0 +1,75 @@
@@ -11432,7 +11485,7 @@ index 0000000000000000000000000000000000000000..57498669f00b868a1353907f754e7db4
 +for obj in objects:
 +    print(f'  {obj.name} {obj.stat().st_size} B')
 diff --git a/scripts/build-storage-classes.py b/scripts/build-storage-classes.py
-index 956a053b854be99f2545b9ed6a429bf53e56e825..fc01524d4af908b7324f6ab29b2019ae756468b8 100644
+index 956a053..fc01524 100644
 --- a/scripts/build-storage-classes.py
 +++ b/scripts/build-storage-classes.py
 @@ -81,7 +81,8 @@ if result.returncode:
@@ -11454,8 +11507,155 @@ index 956a053b854be99f2545b9ed6a429bf53e56e825..fc01524d4af908b7324f6ab29b2019ae
      raise SystemExit(f'Unexpected IOBlockStorageDevice deployment: {deployment}')
  
  archive = out / 'libStorageClasses.a'
+diff --git a/scripts/build-storage-family.py b/scripts/build-storage-family.py
+new file mode 100644
+index 0000000..b3da0e5
+--- /dev/null
++++ b/scripts/build-storage-family.py
+@@ -0,0 +1,141 @@
++#!/usr/bin/env python3
++"""Compile the whole pinned IOStorageFamily source family into libIOStorageFamily.a.
++
++The native-only (--skip-prelink) kernel has no IOStorageFamily kext in its prelink, so
++IOBlockStorageDriver / IOMedia / IOGUIDPartitionScheme have to come from Apple's open
++source family.  Only IOBlockStorageDriver.cpp is touched locally: the DriverKit
++IOUserBlockStorageDevice branch is compiled out (its header comes from a .iig that does
++not exist in this SDK), and the perf-control client is fixed to
++IOPerfControlClient::copyClient.  build-storage-classes.py still builds the single
++IOBlockStorageDevice reference object; this script replaces it in the link (board.toml
++archives + scripts/build-xnu-4k-baseline.sh pick up build/storage-family/).
++"""
++import json
++import os
++import shutil
++import struct
++import subprocess
++import sys
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / 'scripts'))
++from storage_abi_headers import PINNED_REVISION, stage
++
++out = ROOT / 'build/storage-family'
++out.mkdir(parents=True, exist_ok=True)
++for stale in out.glob('*.o'):
++    stale.unlink()
++source = ROOT / 'refer/IOStorageFamily'
++headers = stage(ROOT, source, PINNED_REVISION, sdk=os.environ.get('MIRO_STORAGE_SDK')).parents[1]
++
++# --- local patch: IOBlockStorageDriver.cpp -------------------------------------------
++driver = source / 'IOBlockStorageDriver.cpp'
++text = driver.read_text()
++marker = '/* miro: DriverKit IOUserBlockStorageDevice_kext.h is unavailable in the source kernel build */'
++if marker not in text:
++    if '#include "IOUserBlockStorageDevice_kext.h"' not in text:
++        raise SystemExit('IOBlockStorageDriver.cpp: include anchor missing')
++    text = text.replace('#include "IOUserBlockStorageDevice_kext.h"\n', marker + '\n')
++old_perf = '''    /* Set up perfcontrol client to track IO */
++    _userBlockStorageDevice = OSDynamicCast(IOUserBlockStorageDevice, provider);
++
++    if (_userBlockStorageDevice) {
++        _perfControlClient = _userBlockStorageDevice->getPerfControlClient();
++        assert(_perfControlClient != NULL);
++    }
++    else {
++        _perfControlClient = IOPerfControlClient::copyClient(this, 0);
++
++        if (_perfControlClient ) {
++            IOReturn ret = _perfControlClient->registerDevice(provider, this);
++            if ( ret != kIOReturnSuccess ) {
++                _perfControlClient->release();
++                _perfControlClient = NULL;
++            }
++        }
++    }
++'''
++new_perf = '''    /* Set up perfcontrol client to track IO (miro: kernel copyClient path only; the
++       DriverKit IOUserBlockStorageDevice branch is compiled out). */
++    _userBlockStorageDevice = NULL;
++    _perfControlClient = IOPerfControlClient::copyClient(this, 0);
++
++    if (_perfControlClient ) {
++        IOReturn ret = _perfControlClient->registerDevice(provider, this);
++        if ( ret != kIOReturnSuccess ) {
++            _perfControlClient->release();
++            _perfControlClient = NULL;
++        }
++    }
++'''
++if new_perf not in text:
++    if old_perf not in text:
++        raise SystemExit('IOBlockStorageDriver.cpp: perf-control anchor missing')
++    text = text.replace(old_perf, new_perf)
++driver.write_text(text)
++
++# --- compile --------------------------------------------------------------------------
++SOURCES = [
++    'IOAppleLabelScheme.cpp', 'IOApplePartitionScheme.cpp', 'IOBlockStorageDevice.cpp',
++    'IOBlockStorageDriver.cpp', 'IOFDiskPartitionScheme.cpp', 'IOFilterScheme.cpp',
++    'IOGUIDPartitionScheme.cpp', 'IOMedia.cpp', 'IOMediaBSDClient.cpp',
++    'IOPartitionScheme.cpp', 'IORequest.cpp', 'IORequestsPool.cpp', 'IOStorage.cpp',
++]
++recipe = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
++record = json.loads(recipe.read_text().strip().rstrip(','))
++objects = []
++for name in SOURCES:
++    translation_unit = source / name
++    if not translation_unit.is_file():
++        raise SystemExit(f'{translation_unit} is missing; the pinned IOStorageFamily revision is wrong')
++    destination = out / (Path(name).stem + '.o')
++    command = []
++    index = 0
++    arguments = record['arguments']
++    while index < len(arguments):
++        value = arguments[index]
++        if value == record['file']:
++            command.append(str(translation_unit))
++        elif value == '-o':
++            command.extend(['-o', str(destination)])
++            index += 1
++        elif value in ('-MF', '-MJ'):
++            index += 1
++        elif value == '-Xclang' and arguments[index + 1].startswith('-W'):
++            index += 1
++        elif not value.startswith('-W') and value not in ('-MD', '-MP'):
++            command.append(value)
++        index += 1
++    command += ['-I', str(headers),
++                '-Wall', '-Wextra', '-Wno-unknown-warning-option',
++                '-Wno-error=overriding-option', '-Wno-error=missing-designated-field-initializers',
++                '-Wno-error=unsafe-buffer-usage',
++                '-Wno-unused-parameter', '-Wno-deprecated-declarations',
++                '-Wno-c99-designator', '-Wno-reorder-init-list',
++                '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier']
++    print('+ ' + name, flush=True)
++    result = subprocess.run(command, cwd=record['directory'], stdout=subprocess.PIPE,
++                            stderr=subprocess.STDOUT, text=True)
++    (out / ('compile-' + Path(name).stem + '.log')).write_text(result.stdout)
++    if result.returncode:
++        print(result.stdout, flush=True)
++        raise SystemExit(f'{name}: compile failed ({result.returncode})')
++    data = destination.read_bytes()
++    m, c, s, k = struct.unpack_from('<4I', data)
++    if m != 0xfeedfacf or c != 0x100000c or k != 1 or (s & 0x00ffffff) not in (0, 2):
++        raise SystemExit(f'{name}: not ordinary ARM64 Mach-O output')
++    objects.append(str(destination))
++
++archive = out / 'libIOStorageFamily.a'
++archive.unlink(missing_ok=True)
++if sys.platform == 'darwin' and shutil.which('xcrun'):
++    pack = ['xcrun', 'libtool', '-static', '-o', str(archive)] + objects
++else:
++    pack = ['ar', 'rcs', str(archive)] + objects
++result = subprocess.run(pack, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
++print(result.stdout, flush=True)
++if result.returncode:
++    raise SystemExit(f'libIOStorageFamily.a: pack failed ({result.returncode})')
++print(f'libIOStorageFamily.a: {len(objects)} objects, {archive.stat().st_size} bytes '
++      f'(IOStorageFamily {PINNED_REVISION[:12]})', flush=True)
 diff --git a/scripts/build-storage-kext-bindings.py b/scripts/build-storage-kext-bindings.py
-index d62de7e2aaa3abe27179dede549a5a50e571cbe8..7b1322f6941ab55c2407e6446823660684dfaba8 100644
+index d62de7e..7b1322f 100644
 --- a/scripts/build-storage-kext-bindings.py
 +++ b/scripts/build-storage-kext-bindings.py
 @@ -374,7 +374,8 @@ def main():
@@ -11469,7 +11669,7 @@ index d62de7e2aaa3abe27179dede549a5a50e571cbe8..7b1322f6941ab55c2407e64468236606
                               directory / 'original-bindings.o'], capture_output=True, text=True)
      if result.returncode:
 diff --git a/scripts/build-xnu-4k-baseline.sh b/scripts/build-xnu-4k-baseline.sh
-index f16508818d85dd1028dccffdfdb7c558ede65b7b..5d159d4e776bcb5fba872f8a30788c15a581b9d6 100755
+index f165088..5d159d4 100755
 --- a/scripts/build-xnu-4k-baseline.sh
 +++ b/scripts/build-xnu-4k-baseline.sh
 @@ -9,13 +9,20 @@ XNU_TAG=${UNIXNU_XNU_TAG:-xnu-10063.141.1}
@@ -11523,7 +11723,7 @@ index f16508818d85dd1028dccffdfdb7c558ede65b7b..5d159d4e776bcb5fba872f8a30788c15
    EXTRA_MAKE_ARGS+=("XNU_EXTERNAL_KERNEL_ARCHIVES=$KERNEL_ARCHIVE_DEPENDENCIES")
  fi
 diff --git a/scripts/prepare-xnu-source.py b/scripts/prepare-xnu-source.py
-index 4b084d4703c7059bf8b1193b5cfecea3f5a1a5e7..5a5ffd061862f404359063e2fcaef74592b78c23 100644
+index 4b084d4..5a5ffd0 100644
 --- a/scripts/prepare-xnu-source.py
 +++ b/scripts/prepare-xnu-source.py
 @@ -1,131 +1,121 @@
@@ -11753,7 +11953,7 @@ index 4b084d4703c7059bf8b1193b5cfecea3f5a1a5e7..5a5ffd061862f404359063e2fcaef745
 \ No newline at end of file
 +    print(f'Restored {len(restored)} omitted public headers from Apple; blob hashes verified')
 diff --git a/scripts/storage_abi_headers.py b/scripts/storage_abi_headers.py
-index deb8478a3d1801a15690a2116893c2a7ff727978..ffcab93ae45df03fe1d7566319c30867b09c8a10 100644
+index deb8478..ffcab93 100644
 --- a/scripts/storage_abi_headers.py
 +++ b/scripts/storage_abi_headers.py
 @@ -20,7 +20,9 @@ from pathlib import Path
@@ -11779,7 +11979,7 @@ index deb8478a3d1801a15690a2116893c2a7ff727978..ffcab93ae45df03fe1d7566319c30867
              raise SystemExit(f'{source} is at {revision[:12]}, not the qualified IOStorageFamily {expected[:12]}')
 diff --git a/tools/audit-wiring.py b/tools/audit-wiring.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f6c8e09289b81c8829666ae5f062431b4ce4c50a
+index 0000000..f6c8e09
 --- /dev/null
 +++ b/tools/audit-wiring.py
 @@ -0,0 +1,111 @@
