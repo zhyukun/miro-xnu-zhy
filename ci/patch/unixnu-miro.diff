@@ -2814,7 +2814,7 @@ index f785ea08f3f08d6926c6d5120cb69862272e89ea..b4b45e4375c82f3172b562bc41eadc75
 +// Darwin (iOS) root image lives in a pinned file inside userdata; a DWEXT1 map in a fixed 2 MiB slot says which
 +// physical 4K blocks the image occupies. Boot argument: miro-darwin-map=<slot 4K block, partition-relative>.
 +#define kDarwinSlotBlocks 512ULL          // 2 MiB map slot
-+#define kDarwinReadChunk 64ULL            // 256 KiB per transport read
++#define kDarwinReadChunk (kDataMax / 4096ULL) // 32 blocks = 128 KiB: hostRead4k hard limit (kDataMax)
 +static dwmap::Translator gDarwin = {};
 +static dwmap::Extent *gDarwinExtents = nullptr;
 +static uint64_t gDarwinBaseLba = 0;
@@ -2830,7 +2830,7 @@ index f785ea08f3f08d6926c6d5120cb69862272e89ea..b4b45e4375c82f3172b562bc41eadc75
 +      IOLog ("NativeUfs: darwin map plan failed at %llu/%u: %s\n", logical, blocks, why);
 +      return kIOReturnBadArgument;
 +    }
-+    uint32_t chunk = (uint32_t) (run < blocks ? run : blocks);
++    uint32_t chunk = (uint32_t) (run < blocks ? run : blocks); if (chunk > kDataMax / 4096U) chunk = (uint32_t) (kDataMax / 4096U);
 +    // DWEXT1 的 physical 是 userdata 分区内的相对 4K 块号；hostRead4k 要绝对 LBA
 +    IOReturn r = hostRead4k (0, gDarwin.partFirst + phys, chunk, out);
 +    if (r != kIOReturnSuccess) return r;
