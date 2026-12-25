@@ -250,6 +250,19 @@ if [ -n "$CFG" ]; then
   # RamBlock 在构建脚本里硬要求 XNU_NATIVE_AES=1（"NativeRamBlock requires the qualified
   # original storage/AES prelink closure"），所以一并关；build-miro-ram-block.py 照跑但不进链接。
   perl -pi -e 's/^CONFIG_XNU_NATIVE_AES=y/CONFIG_XNU_NATIVE_AES=n/; s/^CONFIG_XNU_NATIVE_RAM_BLOCK=y/CONFIG_XNU_NATIVE_RAM_BLOCK=n/' "$CFG"
+  # 2026-12-25 (QEMU 第二轮): native-only（--skip-prelink、prelink 为空）还要把 crypto bootstrap 从 prelinked 改 source。
+  # prelinked 模式会让 build-xnu-4k-baseline.sh 给 prng_random.o 加 -UXNU_SOURCE_CORECRYPTO14，
+  # 关掉 prng_random.c 里的 source_corecrypto14_bootstrap（STARTUP(SYSCTL, RANK_LAST)）；
+  # 该模式假定原始 kernelcache 里的 com.apple.kec.corecrypto 会被 OSKext 正常拉起，但本镜像没有 prelink，
+  # 结果 g_crypto_funcs 一直是 NULL，PE_init_iokit→IOPlatformExpertDevice::generatePlatformUUID
+  # →sha1_init 在 [g_crypto_funcs+0x28] 处 data abort（FAR=0x28，ESR 0x96000005）。
+  # 改成 source 后 prng_random.o 带 -DXNU_SOURCE_CORECRYPTO14=1，启动时 source_corecrypto14_bootstrap
+  # 调用 namespaced corecrypto 的 corecrypto_kext_start → register_crypto_functions 注册 g_crypto_funcs；
+  # 链接后 build-xnu-4k-baseline.sh / payload.py 会跑 seal-source-crypto-kernel.py 重签 HMAC。
+  # 上游先例：unixnu docs/.vitepress/device-records/vermeer-qusno1.toml 第 163 行（native-only 必需 source）；
+  # raphael-aruvelut-123.toml 第 27 行（prelinked 的 native-only 镜像没有任何 crypto 回调/provider）。
+  perl -pi -e 's/^CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"/CONFIG_XNU_CRYPTO_BOOTSTRAP="source"/' "$CFG"
+  grep -n "CRYPTO_BOOTSTRAP" "$CFG" || true
   grep -n "NATIVE_AES\|NATIVE_RAM_BLOCK" "$CFG" || true
   grep -n "CRYPTO_BOOTSTRAP\|NATIVE_AES\|SOURCE_CORECRYPTO14" "$CFG" || true
 fi
