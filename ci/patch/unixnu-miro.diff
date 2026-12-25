@@ -11509,10 +11509,10 @@ index 956a053..fc01524 100644
  archive = out / 'libStorageClasses.a'
 diff --git a/scripts/build-storage-family.py b/scripts/build-storage-family.py
 new file mode 100644
-index 0000000..b3da0e5
+index 0000000..13b4374
 --- /dev/null
 +++ b/scripts/build-storage-family.py
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,151 @@
 +#!/usr/bin/env python3
 +"""Compile the whole pinned IOStorageFamily source family into libIOStorageFamily.a.
 +
@@ -11542,9 +11542,17 @@ index 0000000..b3da0e5
 +for stale in out.glob('*.o'):
 +    stale.unlink()
 +source = ROOT / 'refer/IOStorageFamily'
-+headers = stage(ROOT, source, PINNED_REVISION, sdk=os.environ.get('MIRO_STORAGE_SDK')).parents[1]
 +
-+# --- local patch: IOBlockStorageDriver.cpp -------------------------------------------
++# --- local patch: IOBlockStorageDriver.h/.cpp -----------------------------------------
++header = source / 'IOBlockStorageDriver.h'
++htext = header.read_text()
++if 'IOMedia * getMediaObject() const' not in htext:
++    anchor = '    OSDeclareDefaultStructors(IOBlockStorageDriver);\n\npublic:\n'
++    if anchor not in htext:
++        raise SystemExit('IOBlockStorageDriver.h: class anchor missing')
++    htext = htext.replace(anchor, anchor + '    IOMedia * getMediaObject() const { return _mediaObject; }\n', 1)
++    header.write_text(htext)
++
 +driver = source / 'IOBlockStorageDriver.cpp'
 +text = driver.read_text()
 +marker = '/* miro: DriverKit IOUserBlockStorageDevice_kext.h is unavailable in the source kernel build */'
@@ -11589,6 +11597,8 @@ index 0000000..b3da0e5
 +        raise SystemExit('IOBlockStorageDriver.cpp: perf-control anchor missing')
 +    text = text.replace(old_perf, new_perf)
 +driver.write_text(text)
++
++headers = stage(ROOT, source, PINNED_REVISION, sdk=os.environ.get('MIRO_STORAGE_SDK')).parents[1]
 +
 +# --- compile --------------------------------------------------------------------------
 +SOURCES = [
