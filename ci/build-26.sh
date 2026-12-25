@@ -159,6 +159,16 @@ extra = '''  if [ "${XNU_STORAGE_CLASSES:-1}" = 1 ]; then
 if anchor not in t:
     raise SystemExit('boot-log anchor missing')
 t = t.replace(anchor, extra + anchor, 1)
+boot_anchor = 'EXTRA_CFLAGS="$EXTRA_CFLAGS -DXNU_BOOT_PROGRESS=$BOOT_PROGRESS"'
+boot_add = boot_anchor + '''
+# XNU_BOOTSTRAP_STUB_LINK: 首过链接也必须拿到桩归档，否则 native_ufs_*/miro_* 未定义，
+# 内核链接失败 → 头文件装不上 → 驱动会误判「还是首过」，永远进不到带归档的正式链接。
+if [ "$BOOTSTRAP" = 1 ] && [ -n "${XNU_MIRO_STUB_ARCHIVE:-}" ]; then
+  EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=${XNU_MIRO_STUB_ARCHIVE}")
+fi'''
+if boot_anchor not in t:
+    raise SystemExit('boot anchor missing')
+t = t.replace(boot_anchor, boot_add, 1)
 p.write_text(t)
 print('retargeted', p)
 PY
