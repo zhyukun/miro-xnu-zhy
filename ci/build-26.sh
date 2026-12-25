@@ -340,8 +340,8 @@ for k in $(find "$ROOT/unixnu/out" -type f -name 'mach.*' -size +1M | head -3); 
   otool -l "$k" 2>/dev/null | grep -A4 '__PRELINK_INFO' | head -6
 done
 echo "-- libStorageClasses.a 成员与符号:"
-ar -t "$ROOT/build/storage-classes/libStorageClasses.a" 2>/dev/null | head -10
-nm -g "$ROOT/build/storage-classes/libStorageClasses.a" 2>/dev/null | grep 'IOBlockStorageDevice' | head -10
+ar -t "$ROOT/build/storage-classes/libStorageClasses.a" 2>/dev/null | head -10 || true
+nm -g "$ROOT/build/storage-classes/libStorageClasses.a" 2>/dev/null | grep 'IOBlockStorageDevice' | head -10 || true
 
 # ---------------------------------------------------------------- 4. 收产物
 say "收集产物"
