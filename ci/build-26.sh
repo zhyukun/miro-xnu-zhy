@@ -187,6 +187,16 @@ export XNU_OWNER_ROOT_VOLUME_UUID="546DFF4A-4172-4026-9F1B-7FDAD45F3D2E"
 export XNU_OWNER_CACHE_VOLUME_UUID="7A23BAC7-E86D-4DF4-B181-E6D80F212AE5"
 
 # local.toml：只覆盖我们自己携带的两棵树，其余按 profile 的 pin 去取
+# CI 上拿不到原始 kernelcache，storage-kext-bindings 这一步必然失败；
+# 首启里程碑先跳过它（代价：MiroUfs 用 build-storage-classes 编进的基类，运行期可能重复 OSMetaClass）。
+python3 - "$ROOT/unixnu-miro/board.toml" <<'PYEOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+lines = [l for l in p.read_text().splitlines(True) if 'build-storage-kext-bindings.py' not in l]
+p.write_text(''.join(lines))
+print('board.toml: storage-kext-bindings skipped')
+PYEOF
+
 cat > "$ROOT/unixnu-miro/local.toml" <<EOF
 [[source]]
 name = "sm8750"
