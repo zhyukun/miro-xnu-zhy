@@ -330,6 +330,19 @@ for k in glob.glob(root + "/unixnu/out/**/mach.development*", recursive=True):
 PY
 set -e
 
+# ---------------------------------------------------------------- 3.95 存储类诊断
+say "3.95/6 存储类与 prelink 诊断"
+for k in $(find "$ROOT/unixnu/out" -type f -name 'mach.*' -size +1M | head -3); do
+  echo "-- $k"
+  echo "    IOStorageFamily 标识数: $(strings -a "$k" | grep -c 'com.apple.iokit.IOStorageFamily')"
+  echo "    IOBlockStorageDevice 符号数: $(nm -a "$k" 2>/dev/null | grep -c 'IOBlockStorageDevice')"
+  echo "    UniXNUBlockStorageDevice 字符串: $(strings -a "$k" | grep -c 'UniXNUBlockStorageDevice')"
+  otool -l "$k" 2>/dev/null | grep -A4 '__PRELINK_INFO' | head -6
+done
+echo "-- libStorageClasses.a 成员与符号:"
+ar -t "$ROOT/build/storage-classes/libStorageClasses.a" 2>/dev/null | head -10
+nm -g "$ROOT/build/storage-classes/libStorageClasses.a" 2>/dev/null | grep 'IOBlockStorageDevice' | head -10
+
 # ---------------------------------------------------------------- 4. 收产物
 say "收集产物"
 mkdir -p "$ROOT/artifacts"
