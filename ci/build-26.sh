@@ -216,6 +216,16 @@ cd "$ROOT/unixnu"
 # 每次全新装配目标树：out/ 里那份 tree/.cache 一旦是旧的，device 新补丁就进不了构建
 say "3.55/6 清空 out（强制重装目标树）"
 rm -rf "$ROOT/unixnu/out"
+# 首启里程碑不编 touch/display 探针归档，对应开关一并关掉，免得链接阶段找 libMiroTouch.a / libMiroDisplay.a
+python3 - "$ROOT/unixnu-miro/configs/miro_defconfig" <<'PYEOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+keys = ('CONFIG_XNU_MIRO_TOUCH=', 'CONFIG_XNU_MIRO_TOUCH_ARCHIVE=', 'CONFIG_XNU_MIRO_DISPLAY=', 'CONFIG_XNU_MIRO_DISPLAY_ARCHIVE=')
+lines = [l for l in p.read_text().splitlines(True) if not l.startswith(keys)]
+p.write_text(''.join(lines))
+print('defconfig: touch/display probes off')
+PYEOF
+
 ./unixnu defconfig miro_defconfig -D "$ROOT/unixnu-miro" --os "${OS_VER}"
 ./unixnu status --os "${OS_VER}" --json 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); b=d['board']; print('arch =', b.get('arch')); print('root =', b.get('root'))" || true
 echo "-- 目标树里的 device series："
