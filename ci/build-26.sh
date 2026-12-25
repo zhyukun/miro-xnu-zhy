@@ -192,7 +192,8 @@ export XNU_OWNER_CACHE_VOLUME_UUID="7A23BAC7-E86D-4DF4-B181-E6D80F212AE5"
 python3 - "$ROOT/unixnu-miro/board.toml" <<'PYEOF'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1])
-lines = [l for l in p.read_text().splitlines(True) if 'build-storage-kext-bindings.py' not in l]
+skip = ('build-storage-kext-bindings.py', 'build-miro-touch-probe.py', 'build-miro-display-probe.py')
+lines = [l for l in p.read_text().splitlines(True) if not any(k in l for k in skip)]
 p.write_text(''.join(lines))
 print('board.toml: storage-kext-bindings skipped')
 PYEOF
