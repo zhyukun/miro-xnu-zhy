@@ -289,6 +289,15 @@ int sheng_pmgr_run(void) { return 0; }
 void *sheng_original_pmgr_nub_create(void) { return 0; }
 int sheng_original_pmgr_nub_read(void *a, void *b, void *c, void *d) { (void)a; (void)b; (void)c; (void)d; return -1; }
 int sheng_original_pmgr_nub_write(void *a, void *b, void *c, void *d) { (void)a; (void)b; (void)c; (void)d; return -1; }
+/* 2026-12-25: 关掉 NativeRamBlock（NATIVE_AES=0 连带）后，BootLog.c 顶部以 weak_import 声明的
+   6 个 persist 计数变量没有强定义了，ld64 静态链接仍报 Undefined symbols（_boot_log_writer_impl
+   引用）。按 BootLog.c 的 extern 类型（volatile uint64_t）补弱定义，初值 0（RamBlock 未跑时的值）。 */
+__attribute__((weak)) volatile unsigned long long native_data_persist_state = 0;
+__attribute__((weak)) volatile unsigned long long native_data_persist_pages = 0;
+__attribute__((weak)) volatile unsigned long long native_data_persist_loaded = 0;
+__attribute__((weak)) volatile unsigned long long native_data_persist_writes = 0;
+__attribute__((weak)) volatile unsigned long long native_data_persist_errors = 0;
+__attribute__((weak)) volatile unsigned long long native_data_persist_first_lba = 0;
 STUBEOF
 xcrun --sdk iphoneos clang -target arm64e-apple-ios26.0 -O2 -c -o "$STUB_DIR/miro_stubs.o" "$STUB_DIR/miro_stubs.c"
 xcrun libtool -static -o "$STUB_DIR/libMiroStubs.a" "$STUB_DIR/miro_stubs.o"
