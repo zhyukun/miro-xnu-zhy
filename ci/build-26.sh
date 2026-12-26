@@ -398,11 +398,25 @@ if [ "${BUILD_REF:-1}" = 1 ]; then  # 2026-12-26: 默认同时产 RELEASE refere
   TREE=$(find "$ROOT/unixnu/out" -type d -path '*/miro/tree' -print -quit)
   echo "reference tree: $TREE"
   test -n "$TREE"
+  mkdir -p "$ROOT/artifacts"
+  set +e
   (
     cd "$TREE"
     UNIXNU_IOS_VERSION=26.0 UNIXNU_XNU_DARWIN=25.5.0 UNIXNU_XNU_VERSION=12377.121.6       python3 scripts/build-fileset-release-reference.py --tree "$TREE" --lto
   )
+  REF_RC=$?
+  set -e
+  for lg in "$TREE"/build/xnu/fileset-reference/lto-*/lto-build.log; do
+    [ -f "$lg" ] || continue
+    cp "$lg" "$ROOT/artifacts/ref-lto-build.log"
+    echo "--- $lg (last 120 lines) ---"
+    tail -120 "$lg"
+  done
   ls -l "$TREE/build/xnu/fileset-reference/" || true
+  if [ "$REF_RC" != 0 ]; then
+    echo "REFERENCE FAILED rc=$REF_RC"
+    exit "$REF_RC"
+  fi
 fi
 
 # ---------------------------------------------------------------- 4. 收产物
