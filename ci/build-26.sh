@@ -389,6 +389,22 @@ if [ "${RC:-1}" = 0 ]; then
   fi
 fi
 
+# ---------------------------------------------------------------- 3.99 RELEASE 参考内核
+# p44 APFS prelink 的 donor 是 Apple RELEASE（LTO）kernelcache；
+# 用带符号的同源 RELEASE 内核做 --fileset-reference，让 matcher 靠唯一代码匹配
+# 把 donor 函数名传回 native 符号表（见 kits/XnuPrelink/README.md）。
+if [ "${BUILD_REF:-1}" = 1 ]; then  # 2026-12-26: 默认同时产 RELEASE reference
+  say "3.99/6 构建带符号 RELEASE 参考内核（--lto）"
+  TREE=$(find "$ROOT/unixnu/out" -type d -path '*/miro/tree' -print -quit)
+  echo "reference tree: $TREE"
+  test -n "$TREE"
+  (
+    cd "$TREE"
+    UNIXNU_IOS_VERSION=26.0 UNIXNU_XNU_DARWIN=25.5.0 UNIXNU_XNU_VERSION=12377.121.6       python3 scripts/build-fileset-release-reference.py --tree "$TREE" --lto
+  )
+  ls -l "$TREE/build/xnu/fileset-reference/" || true
+fi
+
 # ---------------------------------------------------------------- 4. 收产物
 say "收集产物"
 mkdir -p "$ROOT/artifacts"
