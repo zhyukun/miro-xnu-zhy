@@ -318,6 +318,10 @@ export XNU_MIRO_BOOT_LOG=1
 # darwin26 的 printf/debug 直接引用 MiroUfs 的日志钩子（native_ufs_*）。
 # 必须把 MiroUfs 归档 force_load 进来，否则最终链接报这 4 个符号未定义。
 export XNU_NATIVE_UFS=1
+# 2026-12-26: APFS fileset native 必须带 LC_DYLD_CHAINED_FIXUPS + LC_SEGMENT_SPLIT_INFO，
+# 才能被 XnuPrelink fileset_emit 消费（MakeInc.def 在 XNU_KERNEL_CHAINED_FIXUPS=1 时加
+# -add_split_seg_info -kernel）。仅影响 native 构建；reference 构建在 3.99 显式 env -u。
+export XNU_KERNEL_CHAINED_FIXUPS=1
 
 echo "   clang: $(clang --version | head -1)"
 echo "   xcode: $(xcodebuild -version 2>/dev/null | head -2 | tr '\n' ' ')"
@@ -399,10 +403,23 @@ if [ "${BUILD_REF:-1}" = 1 ]; then  # 2026-12-26: 默认同时产 RELEASE refere
   echo "reference tree: $TREE"
   test -n "$TREE"
   mkdir -p "$ROOT/artifacts"
+  # 2026-12-26: reference 内核不链接 MiroBootLog，板级补丁里的 4 个显示/日志钩子未定义；
+  # 让 build-fileset-release-reference.py 的 native-stubs 正则把它们一起补成桩。
+  python3 - "$TREE/scripts/build-fileset-release-reference.py" <<'PYREF'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1]); s = p.read_text()
+old = 'native_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_cache_input_capture'
+new = old + '|miro_fb_init|miro_fb_putc|miro_kprintf_redirect|miro_panic_preprint'
+if new not in s:
+    assert old in s, 'reference stub regex anchor missing'
+    p.write_text(s.replace(old, new, 1))
+print('patched reference stub regex')
+PYREF
   set +e
   (
     cd "$TREE"
-    UNIXNU_IOS_VERSION=26.0 UNIXNU_XNU_DARWIN=25.5.0 UNIXNU_XNU_VERSION=12377.121.6       python3 scripts/build-fileset-release-reference.py --tree "$TREE" --lto
+    env -u XNU_KERNEL_CHAINED_FIXUPS UNIXNU_IOS_VERSION=26.0 UNIXNU_XNU_DARWIN=25.5.0 UNIXNU_XNU_VERSION=12377.121.6       python3 scripts/build-fileset-release-reference.py --tree "$TREE" --lto
   )
   REF_RC=$?
   set -e
