@@ -9003,8 +9003,8 @@ index 0000000..b4b3dea
 ++
 ++	for (i = 0; i < count; i++) {
 ++		vm_offset_t p = (vm_offset_t)kt_buffer[i].ktv_var;
-++		if (p < (vm_offset_t)kalloc_type_sec_start_var ||
-++		    p >= (vm_offset_t)kalloc_type_sec_end_var) {
+++		if (p == 0) { /* miro: fileset kext var views are valid */
+++			 /* keep diagnostic but never classify kext views as bad */
 ++			printf("\nMIRO KT %s BAD i=%lu p=%p\n", tag,
 ++			    (unsigned long)i, (void *)p);
 ++			if (++bad >= 8) {
@@ -9022,8 +9022,8 @@ index 0000000..b4b3dea
 + 
 + 	while (cur < end) {
 + 		kalloc_type_view_t kt = *cur;
-++		if ((vm_offset_t)kt < (vm_offset_t)kalloc_type_sec_start_fixed ||
-++		    (vm_offset_t)kt >= (vm_offset_t)kalloc_type_sec_end_fixed) {
+++		if (kt == NULL) { /* miro: fileset kext views are valid */
+++			/* do not skip views outside the kernel __kalloc_type section */
 ++			printf("\nMIRO KTF OOB slot=%ld kt=%p\n",
 ++			    (long)(((vm_offset_t)cur - (vm_offset_t)kt_buffer) /
 ++			    sizeof(kalloc_type_views_t)), (void *)kt);
@@ -9037,8 +9037,8 @@ index 0000000..b4b3dea
 + 	struct kheap_info *cfg = &kalloc_type_heap_array[heap_idx];
 + 	while (cur < end) {
 + 		kalloc_type_var_view_t kt = *cur;
-++		if ((vm_offset_t)kt < (vm_offset_t)kalloc_type_sec_start_var ||
-++		    (vm_offset_t)kt >= (vm_offset_t)kalloc_type_sec_end_var) {
+++		if (kt == NULL) { /* miro: fileset kext var views are valid */
+++			/* do not skip views outside the kernel __kalloc_var section */
 ++			printf("\nMIRO KTV OOB slot=%ld kt=%p\n",
 ++			    (long)(((vm_offset_t)cur - (vm_offset_t)kt_buffer) /
 ++			    sizeof(kalloc_type_views_t)), (void *)kt);
@@ -9057,8 +9057,8 @@ index 0000000..b4b3dea
 ++
 ++		for (miro_i = 0; miro_i < kt_count; miro_i++) {
 ++			vm_offset_t miro_p = (vm_offset_t)kt_buffer[miro_i].ktv_var;
-++			if (miro_p >= (vm_offset_t)kalloc_type_sec_start_var &&
-++			    miro_p < (vm_offset_t)kalloc_type_sec_end_var) {
+++			if (miro_p != 0) { /* miro: fileset kext var views are valid */
+++				/* keep every non-null var view */
 ++				kt_buffer[miro_dst++] = kt_buffer[miro_i];
 ++			} else {
 ++				printf("\nMIRO KTV PARSEBAD i=%lu p=%p\n",
