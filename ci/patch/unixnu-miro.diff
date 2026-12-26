@@ -1,5 +1,5 @@
 diff --git a/board.toml b/board.toml
-index a253b5a..f2047c6 100644
+index a253b5a..2144e2c 100644
 --- a/board.toml
 +++ b/board.toml
 @@ -54,20 +54,32 @@ archives = [
@@ -115,18 +115,29 @@ index a253b5a..f2047c6 100644
    "-apfs_shared_datavolume",
    "panic_on_crash_disabled=1",
    "ml-timeout-lock-panic-scale=40",
-@@ -233,7 +274,10 @@ chip_id = "208"
+@@ -233,7 +274,11 @@ chip_id = "208"
  owned_memory_size = "0x10000000"
  # UUID of the root volume, read out of the OS image the "linux" partition
  # carries (APSB superblock at 0x3e1c400 of 044-76040-038.dmg).
 -root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
 +# iOS 26.6.2 (23G90) os.dmg 里的 OS 卷 UUID（LuckG23G90.V53OS，role=system）。
-+# 2026-12-19 用 apfs.py 读出 vol_uuid = f7d783dc-c2f6-4b65-b0d4-899e9e5b1ef0；
-+# 原值是 iPadOS 17.7.11 的安装卷（04769D26-…），套在 26 的盘上会找不到根。
-+root_match_volume_uuid = "F7D783DC-C2F6-4B65-B0D4-899E9E5B1EF0"
++# 2026-12-26 直接从 os.dmg 卷 superblock（paddr 0x10003，magic APSB）偏移 240 读原始 16 字节核对：
++#   F7 D7 83 DC C2 F6 45 6B B0 D4 89 E9 9E 5B 1E F0 -> F7D783DC-C2F6-456B-B0D4-89E99E5B1EF0。
++# 旧值 F7D783DC-C2F6-4B65-B0D4-899E9E5B1EF0 有两处字符抄错（456B->4B65, 89E9->899E），会使 root-matching 永远匹配不上。
++root_match_volume_uuid = "F7D783DC-C2F6-456B-B0D4-89E99E5B1EF0"
  packed_data_ramdisk = true
  unique_chip_id = "required"
  
+@@ -241,6 +286,9 @@ unique_chip_id = "required"
+ [adt.chosen.u32]
+ # This board prelinks no AMFI, so there is no platform-code policy to restrict.
+ amfi-only-platform-code = 0
++# iBoot normally writes this 4-byte /chosen property; without it ml_unsafe_kernel_text() asserts
++# (machine_routines.c:3379) on the way through bsd_autoconf. 1 = CTRR on (dtrace providers early-return).
++kernel-ctrr-to-be-enabled = 1
+ 
+ [adt.product.string]
+ model = "xiaomi,miro"
 diff --git a/configs/miro_defconfig b/configs/miro_defconfig
 index 929716a..2eb6b78 100644
 --- a/configs/miro_defconfig
@@ -2790,19 +2801,22 @@ index 0000000..d982a7d
 +
 +} // namespace dwmap
 diff --git a/drivers/MiroUfs/MiroUfs.cpp b/drivers/MiroUfs/MiroUfs.cpp
-index f785ea0..cbfe68f 100644
+index f785ea0..64b52e3 100644
 --- a/drivers/MiroUfs/MiroUfs.cpp
 +++ b/drivers/MiroUfs/MiroUfs.cpp
-@@ -13,6 +13,8 @@
+@@ -13,6 +13,11 @@
  // out entirely, so the driver links without the base class and the prelinked kext stays where it is.
  #if !defined(XNU_NATIVE_UFS_PROBE_ONLY) || !(XNU_NATIVE_UFS_PROBE_ONLY)
  #include <IOKit/storage/IOBlockStorageDevice.h>
 +#include <IOKit/storage/IOBlockStorageDriver.h>
-+#include <IOKit/storage/IOGUIDPartitionScheme.h>
++#include <IOKit/storage/IOMedia.h>
++#include <IOKit/storage/IOMediaBSDClient.h>
++#include <IOKit/IODeviceTreeSupport.h>
++#include <libkern/c++/OSUnserialize.h>
  #define NATIVE_UFS_BLOCK_DEVICE 1
  #endif
  #include <libkern/crypto/sha2.h>
-@@ -47,6 +49,8 @@ extern const uint8_t verified_root_key[];
+@@ -47,6 +52,8 @@ extern const uint8_t verified_root_key[];
  #include "RootDiagnostics.h"
  #include "TransferPoll.h"
  #include "SmmuTakeover.h"
@@ -2811,15 +2825,27 @@ index f785ea0..cbfe68f 100644
  
  static UfsRootDiagnostics gRootDiagnostic;
  static bool gRootDiagnosticEnabled;
-@@ -1738,6 +1742,7 @@ class NativeUfsBlock : public IOBlockStorageDevice {
+@@ -1738,6 +1745,11 @@ class NativeUfsBlock : public IOBlockStorageDevice {
    char label[32] = {};
    uint8_t *bounce = nullptr;
    IOLock *windowLock = nullptr;
 +  IOBlockStorageDriver *storageDriver = nullptr;
++  IOMedia *volumeMedia = nullptr;
++  IOMediaBSDClient *bsdClient = nullptr;
++  bool volumeRegistered = false;
++  bool devfsWaitLogged = false;
    bool online = false;
  #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
    struct vr_view verified = {};
-@@ -1973,6 +1978,105 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
+@@ -1753,6 +1765,7 @@ public:
+   const char *windowLabel () const { return label; }
+   bool configure (const char *name, uint64_t absoluteOffset, uint64_t size);
+   bool start (IOService *provider) override;
++  bool exposeVolume ();
+   void free () override;
+   IOReturn doEjectMedia () override { return kIOReturnUnsupported; }
+   IOReturn doFormatMedia (UInt64) override { return kIOReturnNotWritable; }
+@@ -1973,6 +1986,162 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
  }
  #endif
  
@@ -2922,10 +2948,67 @@ index f785ea0..cbfe68f 100644
 +    IOFree (buf, kDarwinSlotBlocks * 4096ULL);
 +  }
 +}
++#if defined(NATIVE_UFS_BLOCK_DEVICE)
++static void nativeUfsFormatUuid (const uint8_t *bytes, char out[37])
++{
++  static const char hex[] = "0123456789ABCDEF";
++  unsigned at = 0;
++  for (unsigned i = 0; i < 16; ++i) {
++    if (i == 4 || i == 6 || i == 8 || i == 10) out[at++] = '-';
++    out[at++] = hex[bytes[i] >> 4];
++    out[at++] = hex[bytes[i] & 0x0f];
++  }
++  out[at] = 0;
++}
++
++// IOKitBSDInit() waits for an IOMedia whose UUID equals /chosen/root-matching. Read the same
++// plist here so the OS window's volume IOMedia publishes exactly the string the kernel waits on.
++static bool nativeUfsRootMatchingUuid (char out[37])
++{
++  out[0] = 0;
++  IORegistryEntry *chosen = IORegistryEntry::fromPath ("/chosen", gIODTPlane);
++  if (!chosen) return false;
++  bool ok = false;
++  OSData *data = OSDynamicCast (OSData, chosen->getProperty ("root-matching"));
++  if (data && data->getLength () && data->getLength () < 4096) {
++    unsigned length = data->getLength ();
++    char *text = static_cast<char *> (IOMalloc (length + 1));
++    if (text) {
++      memcpy (text, data->getBytesNoCopy (), length);
++      text[length] = 0;
++      OSObject *object = OSUnserializeXML (text);
++      OSDictionary *dict = OSDynamicCast (OSDictionary, object);
++      if (dict) {
++        OSDictionary *match = OSDynamicCast (OSDictionary, dict->getObject ("IOPropertyMatch"));
++        OSString *uuid = match ? OSDynamicCast (OSString, match->getObject ("UUID")) : nullptr;
++        const char *s = uuid ? uuid->getCStringNoCopy () : nullptr;
++        if (s && strlen (s) == 36) {
++          bool valid = true;
++          for (unsigned i = 0; valid && i < 36; ++i) {
++            char c = s[i];
++            if (i == 8 || i == 13 || i == 18 || i == 23) valid = (c == '-');
++            else valid = ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'));
++          }
++          if (valid) {
++            memcpy (out, s, 36);
++            out[36] = 0;
++            ok = true;
++          }
++        }
++      }
++      if (object) object->release ();
++      IOFree (text, length + 1);
++    }
++  }
++  chosen->release ();
++  return ok;
++}
++#endif
++
  bool NativeUfsBlock::start (IOService *provider)
  {
    if (!bounce || !windowLock || !IOBlockStorageDevice::start (provider)) {
-@@ -1980,6 +2084,38 @@ bool NativeUfsBlock::start (IOService *provider)
+@@ -1980,6 +2149,119 @@ bool NativeUfsBlock::start (IOService *provider)
    }
    online = true;
    registerService ();
@@ -2945,26 +3028,107 @@ index f785ea0..cbfe68f 100644
 +      storageDriver = nullptr;
 +    } else {
 +      IOLog ("NativeUfs: IOBlockStorageDriver started for %s\n", label);
-+      // The storage family's Info.plist personalities are not present in a built-in
-+      // copy, so the GPT scheme does not match by itself. Attach it to the whole media.
-+      IOMedia *media = storageDriver->getMediaObject ();
-+      if (media) {
-+        IOGUIDPartitionScheme *scheme = new IOGUIDPartitionScheme;
-+        if (!scheme || !scheme->init () || !scheme->attach (media) || !scheme->start (media)) {
-+          IOLog ("NativeUfs: IOGUIDPartitionScheme start failed for %s\n", label);
-+          if (scheme) { scheme->detach (media); scheme->release (); }
-+        } else {
-+          IOLog ("NativeUfs: IOGUIDPartitionScheme started for %s\n", label);
-+        }
-+      } else {
++      // Each root window is a bare APFS container: there is no protective MBR or GPT inside it, so
++      // a partition scheme has nothing to split. Read the container superblock (block 0 of the
++      // window), then attach one volume IOMedia under the whole media.
++      IOMedia *whole = storageDriver->getMediaObject ();
++      if (!whole) {
 +        IOLog ("NativeUfs: storage driver exposed no IOMedia for %s\n", label);
++      } else if (!volumeMedia) {
++        uint8_t *block = static_cast<uint8_t *> (IOMalloc (4096));
++        IOReturn read = kIOReturnNoMemory;
++        if (block) {
++          bzero (block, 4096);
++          uint64_t lba = absolute / 4096ULL;
++          IOLockLock (windowLock);
++          if (gDarwinActive && lba >= gDarwinBaseLba) read = darwinRead4k (lba - gDarwinBaseLba, 1, block);
++          else read = hostRead4k (0, lba, 1, block);
++          IOLockUnlock (windowLock);
++        }
++        if (!block || read != kIOReturnSuccess) {
++          IOLog ("NativeUfs: %s window block 0 read failed (%08x)\n", label, read);
++        } else if (le32 (block + 0x20) != 0x4253584eU || le32 (block + 0x24) != 4096U ||
++                   le64 (block + 0x28) * 4096ULL != bytes) {
++          IOLog ("NativeUfs: %s window is not a 4K APFS container (magic %08x block %u count %llu)\n",
++                 label, le32 (block + 0x20), le32 (block + 0x24), le64 (block + 0x28));
++        } else {
++          char container[37];
++          nativeUfsFormatUuid (block + 0x48, container);
++          IOLog ("NativeUfs: %s APFS container %s, %llu blocks\n", label, container, le64 (block + 0x28));
++          IOMedia *volume = OSTypeAlloc (IOMedia);
++          if (!volume || !volume->init (0, bytes, 4096, 0, false, false, "Apple_APFS_Volume")) {
++            IOLog ("NativeUfs: %s volume IOMedia init failed\n", label);
++            if (volume) volume->release ();
++          } else {
++            char name[48];
++            strlcpy (name, label, sizeof (name));
++            strlcat (name, " Volume", sizeof (name));
++            volume->setName (name);
++            volume->setLocation ("1");
++            if (!strcmp (label, "OS")) {
++              char rootUuid[37];
++              if (nativeUfsRootMatchingUuid (rootUuid)) {
++                OSString *uuid = OSString::withCString (rootUuid);
++                if (uuid && volume->setProperty (kIOMediaUUIDKey, uuid)) {
++                  IOLog ("NativeUfs: %s volume UUID %s (root-matching)\n", label, rootUuid);
++                } else {
++                  IOLog ("NativeUfs: %s volume UUID property failed\n", label);
++                }
++                if (uuid) uuid->release ();
++              } else {
++                IOLog ("NativeUfs: %s no /chosen root-matching UUID\n", label);
++              }
++            }
++            if (!volume->attach (whole)) {
++              IOLog ("NativeUfs: %s volume IOMedia attach failed\n", label);
++              volume->release ();
++            } else {
++              volumeMedia = volume;   // keep our reference; the window lives for this boot
++              IOLog ("NativeUfs: %s volume IOMedia attached (%llu bytes)\n", label, bytes);
++            }
++          }
++        }
++        if (block) IOFree (block, 4096);
 +      }
 +    }
 +  }
++  return true;
++}
++
++// The storage family's Info.plist personalities are not in this built-in copy, so IOMediaBSDClient
++// never matches the volume by itself. Attach it by hand, then register the volume only once its
++// BSD Name exists: IOKitBSDInit matches the UUID and reads BSD Name/Major/Minor right away.
++bool NativeUfsBlock::exposeVolume ()
++{
++  if (volumeRegistered) return true;
++  if (!volumeMedia) return false;
++  IOMediaBSDClient *client = OSTypeAlloc (IOMediaBSDClient);
++  if (!client || !client->init () || !client->attach (volumeMedia) || !client->start (volumeMedia)) {
++    IOLog ("NativeUfs: %s IOMediaBSDClient start failed\n", label);
++    if (client) { client->detach (volumeMedia); client->release (); }
++    return false;
++  }
++  OSString *bsdName = OSDynamicCast (OSString, volumeMedia->getProperty (kIOBSDNameKey));
++  if (!bsdName) {
++    // devfs_init() runs in vfsinit(), possibly after this publication thread starts. Leave the
++    // inert client attached and retry with a fresh one next tick.
++    if (!devfsWaitLogged) {
++      devfsWaitLogged = true;
++      IOLog ("NativeUfs: %s waiting for devfs to create BSD nodes\n", label);
++    }
++    return false;
++  }
++  bsdClient = client;
++  volumeRegistered = true;
++  volumeMedia->registerService ();
++  OSNumber *major = OSDynamicCast (OSNumber, volumeMedia->getProperty (kIOBSDMajorKey));
++  OSNumber *minor = OSDynamicCast (OSNumber, volumeMedia->getProperty (kIOBSDMinorKey));
++  IOLog ("NativeUfs: %s volume registered as %s (%u,%u)\n", label, bsdName->getCStringNoCopy (),
++         major ? major->unsigned32BitValue () : 0, minor ? minor->unsigned32BitValue () : 0);
    return true;
  }
  
-@@ -1991,7 +2127,27 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+@@ -1991,7 +2273,27 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
      return kIOReturnBadArgument;
    }
    if (buffer->getDirection () != kIODirectionIn) {
@@ -2993,7 +3157,7 @@ index f785ea0..cbfe68f 100644
    }
    if (!online) {
      return kIOReturnNotReady;
-@@ -2006,7 +2162,12 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+@@ -2006,7 +2308,12 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
      void unlock () { IOLockUnlock (mutex); }
      IOReturn read (uint64_t lba, uint32_t blocks, void *out) {
        uint64_t t0 = timerTicks ();
@@ -3007,7 +3171,17 @@ index f785ea0..cbfe68f 100644
        __atomic_fetch_add (&native_ufs_read_ticks, timerTicks () - t0, __ATOMIC_RELAXED);
        return r;
      }
-@@ -2524,6 +2685,28 @@ bool NativeUfs::start (IOService *provider)
+@@ -2285,6 +2592,9 @@ static void publishThread (void *, wait_result_t)
+       bool ready = false;
+       // Diagnostic mode affects reporting only, never the dependency gate.
+       for (unsigned tick = 0; tick <= gateTicks; ++tick) {
++        // Create and register the volume media as soon as its window service is up; retried here
++        // because devfs has to be initialized before IOMediaBSDClient can make the BSD nodes.
++        device->exposeVolume ();
+ #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+         ready = mediaWithUuidExists (uuid, device);
+ #else
+@@ -2524,6 +2834,28 @@ bool NativeUfs::start (IOService *provider)
  }
  
  #ifdef NATIVE_UFS_BLOCK_DEVICE
@@ -3036,7 +3210,7 @@ index f785ea0..cbfe68f 100644
  // Boot the root image's windows as block devices. Soft-fails (logs, publishes nothing).
  bool NativeUfs::startRoot (IOService *provider)
  {
-@@ -2536,12 +2719,21 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -2536,12 +2868,21 @@ bool NativeUfs::startRoot (IOService *provider)
    }
    native_ufs_root_step = 2;
    RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
