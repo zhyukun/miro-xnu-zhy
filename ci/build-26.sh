@@ -427,6 +427,14 @@ done
 echo "-- libIOStorageFamily.a 成员:"
 ar -t "$ROOT/build/storage-family/libIOStorageFamily.a" 2>/dev/null | head -14 || true
 
+# 2026-12-27: 开发内核构建失败时立即收集 ctx.logs 并退出，避免继续跑约 11 分钟的 RELEASE reference
+if [ "${RC:-1}" != 0 ]; then
+  say "3.97/6 开发内核构建失败 rc=$RC，收集归档日志并停止"
+  mkdir -p "$ROOT/artifacts"
+  find "$ROOT/unixnu/out" -type f -path '*/miro/logs/*.log' -exec cp -v {} "$ROOT/artifacts/" \; || true
+  exit "$RC"
+fi
+
 # ---------------------------------------------------------------- 3.98 POST HMAC 封签
 # source crypto 模式（CONFIG_XNU_CRYPTO_BOOTSTRAP=source）下，corecrypto kext 启动时会跑
 # FIPS POST 自检，其中 fipspost_post_integrity 比对 __TEXT_EXEC,__text 的 HMAC 与 __fips_hmacs
@@ -463,7 +471,7 @@ import sys
 from pathlib import Path
 p = Path(sys.argv[1]); s = p.read_text()
 old = 'native_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_cache_input_capture'
-new = old + '|miro_fb_init|miro_fb_putc|miro_kprintf_redirect|miro_panic_preprint'
+new = old + '|miro_fb_init|miro_fb_putc|miro_kprintf_redirect|miro_panic_preprint|miro_framebuffer_start'
 if new not in s:
     assert old in s, 'reference stub regex anchor missing'
     p.write_text(s.replace(old, new, 1))

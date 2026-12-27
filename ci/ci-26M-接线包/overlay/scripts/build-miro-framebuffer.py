@@ -71,7 +71,8 @@ def main() -> int:
     record_path = find_record(args.record)
     record = json.loads(record_path.read_text().strip().rstrip(','))
     base = list(record['arguments'])
-    out = Path(args.out).expanduser() if args.out else board / 'build/miro-framebuffer'
+    tree = Path(__file__).resolve().parents[1]
+    out = Path(args.out).expanduser() if args.out else tree / 'build/miro-framebuffer'
     out.mkdir(parents=True, exist_ok=True)
 
     units = [board / 'drivers/MiroFramebuffer' / name for name in UNITS]
