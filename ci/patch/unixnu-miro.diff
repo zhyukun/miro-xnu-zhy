@@ -139,18 +139,27 @@ index a253b5a..2144e2c 100644
  [adt.product.string]
  model = "xiaomi,miro"
 diff --git a/configs/miro_defconfig b/configs/miro_defconfig
-index 929716a..2eb6b78 100644
+index 929716a..98923d2 100644
 --- a/configs/miro_defconfig
 +++ b/configs/miro_defconfig
-@@ -69,7 +69,7 @@ CONFIG_XNU_NATIVE_RAM_BLOCK=y
+@@ -64,14 +64,14 @@ CONFIG_XNU_DT_PANIC_REGION=y
+ 
+ # Offline owner cache mount: mount the SystemOS cryptex volume and point launchd's dyld at its shared
+ # cache. This is the bring-up substitution for the AMFI-gated cryptex mount; the transport reports the
+-# volume as authorized (no signature policy). The UUID is the SystemOS APFS volume UUID of 21H461.
++# volume as authorized (no signature policy). The UUID is the SystemOS APFS volume UUID of 23G90 (iPadOS 26.6.2).
+ CONFIG_XNU_NATIVE_RAM_BLOCK=y
  CONFIG_XNU_MIRO_BOOT_LOG=y
  CONFIG_XNU_OWNER_DATA_MOUNT=y
  CONFIG_XNU_OWNER_BOOT_MANIFEST=y
 -CONFIG_XNU_OWNER_DATA_VOLUME_UUID="6DCCF70A-6FD6-403E-ACED-95313CD7CBB8"
 +CONFIG_XNU_OWNER_DATA_VOLUME_UUID="04E7E14D-FAA4-4C36-95CA-75390B9BC0FE"
  CONFIG_XNU_OWNER_CACHE_MOUNT=y
- CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="8846FE78-2910-4297-AF97-D59BB6F8FC16"
+-CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="8846FE78-2910-4297-AF97-D59BB6F8FC16"
++CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="87EDFB6C-DF3C-45CA-9407-690746096535"
  # Union composition: mount the SystemOS cryptex over / so dyld's first search path
+ # (/System/Library/Caches/com.apple.dyld) resolves without environment variables.
+ # Cache startup must stay on when the boot manifest is on; suppressing dyld
 @@ -99,6 +99,20 @@ CONFIG_XNU_NATIVE_MOBILE_DISPLAY=n
  CONFIG_XNU_ARMVIRT_PLATFORM=n
  CONFIG_XNU_SOURCE_MOCKFS=n
@@ -2801,7 +2810,7 @@ index 0000000..d982a7d
 +
 +} // namespace dwmap
 diff --git a/drivers/MiroUfs/MiroUfs.cpp b/drivers/MiroUfs/MiroUfs.cpp
-index f785ea0..64b52e3 100644
+index f785ea0..85c2fc2 100644
 --- a/drivers/MiroUfs/MiroUfs.cpp
 +++ b/drivers/MiroUfs/MiroUfs.cpp
 @@ -13,6 +13,11 @@
@@ -2845,7 +2854,7 @@ index f785ea0..64b52e3 100644
    void free () override;
    IOReturn doEjectMedia () override { return kIOReturnUnsupported; }
    IOReturn doFormatMedia (UInt64) override { return kIOReturnNotWritable; }
-@@ -1973,6 +1986,162 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
+@@ -1973,6 +1986,169 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
  }
  #endif
  
@@ -3005,10 +3014,17 @@ index f785ea0..64b52e3 100644
 +}
 +#endif
 +
++// iPadOS 26.6.2 (23G90) SystemCryptex volume UUID, read from systemos.dmg superblock.
++// XNU_OWNER_CACHE_MOUNT resolves the SystemOS window through this IOMedia UUID, just as
++// IOKitBSDInit resolves the OS root through /chosen/root-matching.
++#ifndef MIRO_SYSTEMOS_VOLUME_UUID
++#define MIRO_SYSTEMOS_VOLUME_UUID "87EDFB6C-DF3C-45CA-9407-690746096535"
++#endif
++
  bool NativeUfsBlock::start (IOService *provider)
  {
    if (!bounce || !windowLock || !IOBlockStorageDevice::start (provider)) {
-@@ -1980,6 +2149,119 @@ bool NativeUfsBlock::start (IOService *provider)
+@@ -1980,6 +2156,127 @@ bool NativeUfsBlock::start (IOService *provider)
    }
    online = true;
    registerService ();
@@ -3078,6 +3094,14 @@ index f785ea0..64b52e3 100644
 +              } else {
 +                IOLog ("NativeUfs: %s no /chosen root-matching UUID\n", label);
 +              }
++            } else if (!strcmp (label, "SystemOS")) {
++              OSString *uuid = OSString::withCString (MIRO_SYSTEMOS_VOLUME_UUID);
++              if (uuid && volume->setProperty (kIOMediaUUIDKey, uuid)) {
++                IOLog ("NativeUfs: %s volume UUID %s (SystemCryptex)\n", label, MIRO_SYSTEMOS_VOLUME_UUID);
++              } else {
++                IOLog ("NativeUfs: %s volume UUID property failed\n", label);
++              }
++              if (uuid) uuid->release ();
 +            }
 +            if (!volume->attach (whole)) {
 +              IOLog ("NativeUfs: %s volume IOMedia attach failed\n", label);
@@ -3128,7 +3152,7 @@ index f785ea0..64b52e3 100644
    return true;
  }
  
-@@ -1991,7 +2273,27 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+@@ -1991,7 +2288,27 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
      return kIOReturnBadArgument;
    }
    if (buffer->getDirection () != kIODirectionIn) {
@@ -3157,7 +3181,7 @@ index f785ea0..64b52e3 100644
    }
    if (!online) {
      return kIOReturnNotReady;
-@@ -2006,7 +2308,12 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+@@ -2006,7 +2323,12 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
      void unlock () { IOLockUnlock (mutex); }
      IOReturn read (uint64_t lba, uint32_t blocks, void *out) {
        uint64_t t0 = timerTicks ();
@@ -3171,7 +3195,17 @@ index f785ea0..64b52e3 100644
        __atomic_fetch_add (&native_ufs_read_ticks, timerTicks () - t0, __ATOMIC_RELAXED);
        return r;
      }
-@@ -2285,6 +2592,9 @@ static void publishThread (void *, wait_result_t)
+@@ -2223,7 +2545,8 @@ extern "C" int native_verified_block_volume_device (const char *uuid, dev_t *dev
+                 matching->setObject ("IOPropertyMatch", properties);
+         OSSafeReleaseNULL (wanted);
+       } else {
+-        OSNumber *wantedSize = OSNumber::withNumber (3303014400ULL, 64);
++        // iPadOS 26.6.2 (23G90) SystemCryptex window size. 17.7.11 used 3303014400.
++        OSNumber *wantedSize = OSNumber::withNumber (5261754368ULL, 64);
+         ready = wantedSize && properties->setObject ("Size", wantedSize) &&
+                 matching->setObject ("IOPropertyMatch", properties);
+         OSSafeReleaseNULL (wantedSize);
+@@ -2285,6 +2608,9 @@ static void publishThread (void *, wait_result_t)
        bool ready = false;
        // Diagnostic mode affects reporting only, never the dependency gate.
        for (unsigned tick = 0; tick <= gateTicks; ++tick) {
@@ -3181,7 +3215,7 @@ index f785ea0..64b52e3 100644
  #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
          ready = mediaWithUuidExists (uuid, device);
  #else
-@@ -2524,6 +2834,28 @@ bool NativeUfs::start (IOService *provider)
+@@ -2524,6 +2850,28 @@ bool NativeUfs::start (IOService *provider)
  }
  
  #ifdef NATIVE_UFS_BLOCK_DEVICE
@@ -3210,7 +3244,7 @@ index f785ea0..64b52e3 100644
  // Boot the root image's windows as block devices. Soft-fails (logs, publishes nothing).
  bool NativeUfs::startRoot (IOService *provider)
  {
-@@ -2536,12 +2868,21 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -2536,12 +2884,21 @@ bool NativeUfs::startRoot (IOService *provider)
    }
    native_ufs_root_step = 2;
    RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
@@ -7189,7 +7223,7 @@ index 0000000..e8a7ff0
 + 
 diff --git a/patches/xnu/30-miro-darwin26.patch b/patches/xnu/30-miro-darwin26.patch
 new file mode 100644
-index 0000000..b4b3dea
+index 0000000..6f1c1a8
 --- /dev/null
 +++ b/patches/xnu/30-miro-darwin26.patch
 @@ -0,0 +1,2531 @@
@@ -9750,6 +9784,66 @@ index 0000000..ad835d7
 + 
 + 	int err = SecureDTLookupEntry(NULL, "chosen/memory-map", &memory_map);
 + 	if (err != kSuccess) {
+diff --git a/patches/xnu/32-miro-owner-cache-diag.patch b/patches/xnu/32-miro-owner-cache-diag.patch
+new file mode 100644
+index 0000000..08a2d2e
+--- /dev/null
++++ b/patches/xnu/32-miro-owner-cache-diag.patch
+@@ -0,0 +1,54 @@
++diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
++--- a/bsd/kern/kern_exec.c
+++++ b/bsd/kern/kern_exec.c
++@@ -9134,10 +9134,49 @@
++ 	    VM_MAP_KERNEL_FLAGS_ANYWHERE());
++ 	user_addr_t init_envp = USER_ADDR_NULL;
++ #if defined(XNU_OWNER_CACHE_MOUNT) && XNU_OWNER_CACHE_MOUNT
+++	extern volatile int native_owner_cache_stage;
+++	extern volatile int native_owner_cache_status;
+++	extern volatile int native_owner_cache_mount_status;
+++	extern volatile int native_owner_cache_readonly;
+++	extern volatile int native_owner_cache_authorized;
+++	extern volatile int native_owner_cache_root_recheck;
+++	extern volatile int native_owner_cache_native_union;
+++	extern volatile uint64_t native_owner_cache_actual_mount_flags;
+++	extern volatile dev_t native_owner_cache_selected_device;
+++	extern volatile dev_t native_owner_cache_mounted_device;
+++	extern char native_owner_cache_device_path[64];
++ 	boot_progress_stage("SystemOS mount enter");
++ 	int cache_error = native_owner_cache_prepare(p, (user_addr_t)scratch_addr, &init_envp);
++ 	boot_progress_stage("SystemOS mount returned");
++-	if (cache_error) panic("offline owner SystemOS mount failed: %d", cache_error);
+++	printf("MIRO owner cache: err=%d stage=%d status=%d mnt=%d sel=%d mntdev=%d flags=0x%llx ro=%d auth=%d root=%d union=%d path=%s\n",
+++	    cache_error, native_owner_cache_stage, native_owner_cache_status,
+++	    native_owner_cache_mount_status, (int)native_owner_cache_selected_device,
+++	    (int)native_owner_cache_mounted_device,
+++	    (unsigned long long)native_owner_cache_actual_mount_flags,
+++	    native_owner_cache_readonly, native_owner_cache_authorized,
+++	    native_owner_cache_root_recheck, native_owner_cache_native_union,
+++	    native_owner_cache_device_path);
+++	if (!cache_error) {
+++		static const char *const owner_probes[] = {
+++		    "/System/Library/Caches/com.apple.dyld",
+++		    "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e",
+++		    "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e",
+++		    "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e",
+++		    "/usr/lib/dyld",
+++		    "/sbin/launchd",
+++		};
+++		for (unsigned i = 0; i < sizeof(owner_probes) / sizeof(owner_probes[0]); i++) {
+++			vnode_t probe_vnode = NULLVP;
+++			int probe_error = vnode_lookup(owner_probes[i], 0, &probe_vnode, vfs_context_current());
+++			printf("MIRO cache probe %u: err=%d %s\n", i, probe_error, owner_probes[i]);
+++			if (probe_vnode) vnode_put(probe_vnode);
+++		}
+++	}
+++	if (cache_error) panic("offline owner SystemOS mount failed: %d (stage %d mnt %d sel %d mntdev %d flags 0x%llx union %d root %d)",
+++	    cache_error, native_owner_cache_stage, native_owner_cache_mount_status,
+++	    (int)native_owner_cache_selected_device, (int)native_owner_cache_mounted_device,
+++	    (unsigned long long)native_owner_cache_actual_mount_flags,
+++	    native_owner_cache_native_union, native_owner_cache_root_recheck);
++ #endif
++ #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
++ 	boot_progress_stage("Data mount enter");
 diff --git a/patches/xnu/disabled/01-amfi-bringup-guards.patch b/patches/xnu/disabled/01-amfi-bringup-guards.patch
 new file mode 100644
 index 0000000..45465eb
@@ -11038,10 +11132,10 @@ index 0000000..f54f5c1
 + 	adrp	x1, fleh_serror_sp1@page
 + 	add		x1, x1, fleh_serror_sp1@pageoff
 diff --git a/patches/xnu/series b/patches/xnu/series
-index d24a9f8..85db35b 100644
+index d24a9f8..6b5cf27 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -1,8 +1,36 @@
+@@ -1,8 +1,37 @@
  # Board XNU patches, applied in this exact order by the unixnu driver.
 -# Names are semantic; the leading number is the application order.
 -01-amfi-bringup-guards.patch
@@ -11057,6 +11151,7 @@ index d24a9f8..85db35b 100644
 +# 基线的精确差分，只保留板级真正要的改动。
 +30-miro-darwin26.patch
 +31-miro-no-amfi-trustcache.patch
++32-miro-owner-cache-diag.patch
 +
 +# --- 以下为历史条目，已并入 30 号，不再单独应用 ---
 +# 01-amfi-bringup-guards.patch

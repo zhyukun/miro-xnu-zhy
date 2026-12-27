@@ -54,6 +54,10 @@ mkdir -p "$ROOT"
 say "1/6 拉取 UniXNU"
 fetch_at "$UNIXNU_REPO" "$ROOT/unixnu" "$UNIXNU_SHA"
 git -C "$ROOT/unixnu" apply -v "$KIT/patch/unixnu.diff"
+# 2026-12-27: patches.py rewrites the XNU_OWNER_ROOT_VOLUME_UUID token in XNU source with a
+# hardcoded UUID that has two OCR transpositions (456B->4B65, 89E9->899E). Correct it so a
+# future BOOT_MANIFEST run uses the real 23G90 OS volume UUID.
+perl -pi -e 's/F7D783DC-C2F6-4B65-B0D4-899E9E5B1EF0/F7D783DC-C2F6-456B-B0D4-89E99E5B1EF0/g' "$ROOT/unixnu/scripts/unixnu/patches.py"
 
 say "2/6 拉取 UniXNU-miro（含子模块）"
 fetch_at "$MIRO_REPO" "$ROOT/unixnu-miro" "$MIRO_SHA"
@@ -127,6 +131,16 @@ subs = [
      'PMGR_ARCHIVE=${XNU_PMGR_ARCHIVE:-$ROOT/build/miro-platform-power/libMiroPlatformPower.a}'),
     ('"$SHENG_PMGR" "$ROOT/build/sheng-platform-power/libShengPlatformPower.a"',
      '"$SHENG_PMGR" "$ROOT/build/miro-platform-power/libMiroPlatformPower.a"'),
+    # 2026-12-27 26L bring-up: MiroUfs has no signed owner root policy (NATIVE_VERIFIED_BLOCK is
+    # off in this native-only image). Relax the owner-cache gate to a warning so the pre-existing
+    # offline SystemOS union mount can be compiled and tested on the phone.
+    ("""if [ "$OWNER_CACHE_MOUNT" = 1 ] && [ "$OWNER_ROOT_TRUST" != 1 ]; then
+  echo 'The offline SystemOS mount requires real independent owner root enforcement' >&2
+  exit 1
+fi""",
+     """if [ "$OWNER_CACHE_MOUNT" = 1 ] && [ "$OWNER_ROOT_TRUST" != 1 ]; then
+  echo 'warning: 26L offline SystemOS mount without owner root trust (miro bring-up)' >&2
+fi"""),
 ]
 for old, new in subs:
     if old not in t:
@@ -177,8 +191,10 @@ done
 # "this target does not support pointer authentication"。
 export UNIXNU_XNU_ARCH=arm64e
 # owner 启动清单要的卷 UUID（取自 ipados-26.5.2-23F84 的 [root]）
-export XNU_OWNER_ROOT_VOLUME_UUID="546DFF4A-4172-4026-9F1B-7FDAD45F3D2E"
-export XNU_OWNER_CACHE_VOLUME_UUID="7A23BAC7-E86D-4DF4-B181-E6D80F212AE5"
+# 2026-12-27 26L: the flashed iOS image is iPadOS 26.6.2 (23G90): OS volume UUID is
+# F7D783DC-... and the SystemCryptex volume UUID is 87EDFB6C-... (systemos.dmg superblock).
+export XNU_OWNER_ROOT_VOLUME_UUID="F7D783DC-C2F6-456B-B0D4-89E99E5B1EF0"
+export XNU_OWNER_CACHE_VOLUME_UUID="87EDFB6C-DF3C-45CA-9407-690746096535"
 
 # local.toml：只覆盖我们自己携带的两棵树，其余按 profile 的 pin 去取
 # CI 上拿不到原始 kernelcache，storage-kext-bindings 这一步必然失败；
@@ -231,7 +247,36 @@ find "$ROOT/unixnu/out" -path '*miro/tree/patches/xnu/series' -exec sh -c 'echo 
 CFG=$(find "$ROOT/unixnu/out" -name .config -print | head -1)
 echo "config = $CFG"
 if [ -n "$CFG" ]; then
-  perl -pi -e 's/^CONFIG_XNU_OWNER_(CACHE_MOUNT|CACHE_STARTUP|BOOT_MANIFEST|DATA_MOUNT|UNION_SYSTEMOS|CRYPTEX_FILES)=y/# CONFIG_XNU_OWNER_$1 is not set/' "$CFG"
+  # 2026-12-27 26L: enable the offline SystemOS/SystemCryptex union mount at "/" so
+  # /System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e becomes visible to dyld.
+  # Keep DATA_MOUNT / BOOT_MANIFEST / CRYPTEX_FILES off for this bring-up step.
+  python3 - "$CFG" <<'PYCFG'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+def set_flag(text, key, enabled):
+    pat = re.compile(r'^(?:# )?' + re.escape(key) + r'(?:=.*| is not set)$', re.M)
+    line = (key + '=y') if enabled else ('# ' + key + ' is not set')
+    if pat.search(text):
+        return pat.sub(lambda _m: line, text, count=1)
+    return text.rstrip('\n') + '\n' + line + '\n'
+for key, enabled in (
+    ('CONFIG_XNU_OWNER_CACHE_MOUNT', True),
+    ('CONFIG_XNU_OWNER_CACHE_STARTUP', True),
+    ('CONFIG_XNU_OWNER_UNION_SYSTEMOS', True),
+    ('CONFIG_XNU_OWNER_BOOT_MANIFEST', False),
+    ('CONFIG_XNU_OWNER_DATA_MOUNT', False),
+    ('CONFIG_XNU_OWNER_CRYPTEX_FILES', False),
+):
+    t = set_flag(t, key, enabled)
+if 'CONFIG_XNU_OWNER_CACHE_VOLUME_UUID=' in t:
+    t = re.sub(r'^CONFIG_XNU_OWNER_CACHE_VOLUME_UUID=.*$',
+               'CONFIG_XNU_OWNER_CACHE_VOLUME_UUID="87EDFB6C-DF3C-45CA-9407-690746096535"',
+               t, count=1, flags=re.M)
+p.write_text(t)
+print('26L owner config:', {k: re.search(r'^(?:# )?' + re.escape(k) + r'.*$', t, re.M).group(0)
+      for k in ('CONFIG_XNU_OWNER_CACHE_MOUNT','CONFIG_XNU_OWNER_CACHE_STARTUP','CONFIG_XNU_OWNER_UNION_SYSTEMOS','CONFIG_XNU_OWNER_BOOT_MANIFEST','CONFIG_XNU_OWNER_DATA_MOUNT','CONFIG_XNU_OWNER_CRYPTEX_FILES')})
+PYCFG
   grep -n "XNU_OWNER" "$CFG" || true
   # 2026-12-25: 关掉 SoftwareAES（NativeAES）与依赖它的 NativeRamBlock。
   # QEMU 实测（esp26s + run 51759199563 内核）：postModLoad 的超类链深度遍历崩在
