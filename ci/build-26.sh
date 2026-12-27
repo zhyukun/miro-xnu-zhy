@@ -220,6 +220,14 @@ kind = "refer"
 local = "$XNU_DIR"
 EOF
 
+# ---------------------------------------------------------------- 3.7/6 26M 显示 M1
+# 26M 只在 26L 安全基线之上加 MiroFramebuffer 归档、BootLog 与 ArmDTPlatform 弱挂接。
+# apply 必须在 baseline step 3.6 重靶和 local.toml 之后运行；幂等，可重复执行。
+say "3.7/6 应用 26M 显示 M1 overlay"
+APPLY_26M="${KIT}/ci-26M-接线包/apply-26m-overlay.py"
+test -f "$APPLY_26M"
+python3 "$APPLY_26M" --board "$ROOT/unixnu-miro"
+
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"

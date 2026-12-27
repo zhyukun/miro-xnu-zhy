@@ -1,0 +1,23 @@
+diff --git a/ArmDTPlatform.cpp b/ArmDTPlatform.cpp
+index fdafc43..9e2787b 100644
+--- a/ArmDTPlatform.cpp
++++ b/ArmDTPlatform.cpp
+@@ -28,6 +28,8 @@ volatile uint32_t armdt_platform_bus_count = 0;
+ volatile uint32_t armdt_platform_defaults_count = 0;
+ volatile uint32_t armdt_platform_nvram_proxy = 0;
+ volatile uint32_t armdt_platform_device_count = 0;
++/* Weak: libMiroFramebuffer.a may be absent; the display services start after the platform service is registered. */
++void miro_framebuffer_start(IOService *provider) __attribute__((weak_import));
+ }
+ 
+ class ArmDTPlatform : public IODTPlatformExpert {
+@@ -203,6 +205,9 @@ bool ArmDTPlatform::configure (IOService *provider)
+     platformStageReset ();
+   }
+   registerService ();
++  if (miro_framebuffer_start != nullptr) {
++    miro_framebuffer_start (this);
++  }
+   if (platformStage == 5) {
+     platformStageReset ();
+   }
