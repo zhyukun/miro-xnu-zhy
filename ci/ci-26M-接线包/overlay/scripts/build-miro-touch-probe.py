@@ -9,6 +9,7 @@ same way.
 """
 import glob
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -16,20 +17,32 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build/miro-touch'
-OUT.mkdir(parents=True, exist_ok=True)
+CHECK_ONLY = '--check' in sys.argv[1:]
+if not CHECK_ONLY:
+    OUT.mkdir(parents=True, exist_ok=True)
 
-RECORD_CANDIDATES = [
+RECORD_CANDIDATES = []
+if os.environ.get('MIRO_STARTUP_RECORD'):
+    RECORD_CANDIDATES.append(Path(os.environ['MIRO_STARTUP_RECORD']))
+RECORD_CANDIDATES += [
     ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json',
     Path.cwd() / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json',
 ]
-RECORD_CANDIDATES += [Path(p) for p in sorted(glob.glob(str(Path.home() / 'k80pro/unixnu/out/miro/*/miro/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json')))]
+for pattern in (
+    str(Path.home() / 'k80pro/unixnu/out/miro/ipados-26*/miro/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'),
+    str(Path.cwd() / 'out/miro/ipados-26*/miro/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'),
+    str(Path.home() / 'k80pro/unixnu/out/miro/*/miro/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'),
+    str(Path.cwd() / 'out/miro/*/miro/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'),
+):
+    RECORD_CANDIDATES += [Path(p) for p in sorted(glob.glob(pattern))]
 RECORD = next((p for p in RECORD_CANDIDATES if p.is_file()), None)
 if RECORD is None:
     raise SystemExit('missing startup.o.json compile record: build the kernel once first '
-                     f'(looked at {RECORD_CANDIDATES[0]} and local out trees)')
+                     f'(looked at {RECORD_CANDIDATES[:3]})')
 
 record = json.loads(RECORD.read_text().strip().rstrip(','))
 base = list(record['arguments'])
+print(f'touch probe compile record: {RECORD}')
 
 UNITS = [
     ROOT / 'package/MiroTouchProbe.c',
@@ -40,10 +53,19 @@ UNITS = [
 
 includes = ['-I', str(ROOT / 'drivers/MiroTouch'), '-I', str(ROOT / 'drivers/QcomGeniSpi')]
 
+for source in UNITS:
+    if not source.is_file():
+        raise SystemExit(f'missing source {source}')
+if record['file'] not in base:
+    raise SystemExit(f"compile record does not name its source {record['file']}")
+if CHECK_ONLY:
+    print(f'CHECK OK: {len(UNITS)} sources, record dir={record["directory"]}, compiler={record["arguments"][0]}')
+    for source in UNITS:
+        print(f'  {source.relative_to(ROOT)}')
+    raise SystemExit(0)
+
 objects = []
 for source in UNITS:
-    if not source.exists():
-        raise SystemExit(f'missing source {source}')
     obj = OUT / (source.stem + '.o')
     command = []
     index = 0

@@ -599,9 +599,6 @@ IOMobileFramebuffer::start(IOService * provider)
 	setProperty("MiroWaitsForGPU", kOSBooleanTrue);
 	publishModes();
 	setName("disp0");
-	if (miro_fb_graphics_on != NULL) {
-		miro_fb_graphics_on();  /* stop BootLog's text console before the first swap */
-	}
 	registerService();
 	return true;
 }
@@ -865,6 +862,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	drew_panel = flip.ready ? flip.drew : (layers != 0 || cleared_black);
 	flip_present(swap_id);
 	drawn = mach_absolute_time();
+	if (drew_panel && miro_fb_graphics_on != NULL) {
+		miro_fb_graphics_on();  /* first drawn frame: stop BootLog text console */
+	}
 	/*
 	 * What a black window is made of, for the batch 8 evidence gap: a surface is on the panel
 	 * whose pixels are all zero, or that no submission has ever named (drawn == 0). One line at

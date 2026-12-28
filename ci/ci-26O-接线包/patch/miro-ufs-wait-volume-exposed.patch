@@ -1,0 +1,28 @@
+--- a/drivers/MiroUfs/MiroUfs.cpp
++++ b/drivers/MiroUfs/MiroUfs.cpp
+@@ -1766,6 +1766,7 @@
+   bool configure (const char *name, uint64_t absoluteOffset, uint64_t size);
+   bool start (IOService *provider) override;
+   bool exposeVolume ();
++  bool volumeExposed () const { return volumeRegistered; }
+   void free () override;
+   IOReturn doEjectMedia () override { return kIOReturnUnsupported; }
+   IOReturn doFormatMedia (UInt64) override { return kIOReturnNotWritable; }
+@@ -2610,12 +2611,13 @@
+       for (unsigned tick = 0; tick <= gateTicks; ++tick) {
+         // Create and register the volume media as soon as its window service is up; retried here
+         // because devfs has to be initialized before IOMediaBSDClient can make the BSD nodes.
+-        device->exposeVolume ();
++        bool exposed = device->exposeVolume ();
+ #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+-        ready = mediaWithUuidExists (uuid, device);
++        ready = exposed && mediaWithUuidExists (uuid, device);
+ #else
+-        // No signed policy names a volume UUID, so readiness is the window's own media existing.
+-        ready = mediaUnderWindow (device);
++        // No signed policy names a volume UUID, so readiness is the window's own volume existing
++        // in the registry (not merely the whole IOMedia created by IOBlockStorageDriver).
++        ready = exposed && mediaUnderWindow (device);
+ #endif
+         if (ready || tick == gateTicks) break;
+         IOSleep (100);

@@ -16,9 +16,17 @@
 set -euo pipefail
 
 KIT="$(cd "$(dirname "$0")" && pwd)"
+# 26O candidate kit: workflow still invokes build-26.sh, hand off to build-26O.sh when present.
+if [ -f "$KIT/build-26O.sh" ]; then
+  exec bash "$KIT/build-26O.sh" "$@"
+fi
 ROOT="${ROOT:-$HOME/k80pro}"
 OS_VER="${OS_VER:-26}"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
+# 0 keeps 26M/26N behavior (touch probe archive skipped, CONFIG_XNU_MIRO_TOUCH removed).
+# 1 leaves board.toml builder + CONFIG_XNU_MIRO_TOUCH=y in place; probe still only runs
+# when the kernel command line carries touch=<n>.
+ENABLE_MIRO_TOUCH_PROBE="${ENABLE_MIRO_TOUCH_PROBE:-0}"
 
 UNIXNU_REPO="https://github.com/UniXNU/UniXNU"
 UNIXNU_SHA="8542980d02b4d2cc5c32ee3542de1760b2562aac"
@@ -220,13 +228,15 @@ export XNU_OWNER_CACHE_VOLUME_UUID="87EDFB6C-DF3C-45CA-9407-690746096535"
 # local.toml：只覆盖我们自己携带的两棵树，其余按 profile 的 pin 去取
 # CI 上拿不到原始 kernelcache，storage-kext-bindings 这一步必然失败；
 # 首启里程碑先跳过它（代价：MiroUfs 用 build-storage-classes 编进的基类，运行期可能重复 OSMetaClass）。
-python3 - "$ROOT/unixnu-miro/board.toml" <<'PYEOF'
+python3 - "$ROOT/unixnu-miro/board.toml" "$ENABLE_MIRO_TOUCH_PROBE" <<'PYEOF'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1])
-skip = ('build-storage-kext-bindings.py', 'build-miro-touch-probe.py', 'build-miro-display-probe.py')
+skip = ['build-storage-kext-bindings.py', 'build-miro-display-probe.py']
+if sys.argv[2] != '1':
+    skip.append('build-miro-touch-probe.py')
 lines = [l for l in p.read_text().splitlines(True) if not any(k in l for k in skip)]
 p.write_text(''.join(lines))
-print('board.toml: storage-kext-bindings skipped')
+print('board.toml: storage-kext-bindings skipped; touch probe builder ' + ('kept' if sys.argv[2] == '1' else 'skipped'))
 PYEOF
 
 cat > "$ROOT/unixnu-miro/local.toml" <<EOF
@@ -255,14 +265,17 @@ cd "$ROOT/unixnu"
 # 每次全新装配目标树：out/ 里那份 tree/.cache 一旦是旧的，device 新补丁就进不了构建
 say "3.55/6 清空 out（强制重装目标树）"
 rm -rf "$ROOT/unixnu/out"
-# 首启里程碑不编 touch/display 探针归档，对应开关一并关掉，免得链接阶段找 libMiroTouch.a / libMiroDisplay.a
-python3 - "$ROOT/unixnu-miro/configs/miro_defconfig" <<'PYEOF'
+# 26M/26N 默认不启用 touch/display 探针归档：清掉对应开关，免得链接阶段找不存在的归档；
+# ENABLE_MIRO_TOUCH_PROBE=1 时为触摸探针保留 CONFIG_XNU_MIRO_TOUCH=y / ARCHIVE。
+python3 - "$ROOT/unixnu-miro/configs/miro_defconfig" "$ENABLE_MIRO_TOUCH_PROBE" <<'PYEOF'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1])
-keys = ('CONFIG_XNU_MIRO_TOUCH=', 'CONFIG_XNU_MIRO_TOUCH_ARCHIVE=', 'CONFIG_XNU_MIRO_DISPLAY=', 'CONFIG_XNU_MIRO_DISPLAY_ARCHIVE=')
-lines = [l for l in p.read_text().splitlines(True) if not l.startswith(keys)]
+keys = ['CONFIG_XNU_MIRO_DISPLAY=', 'CONFIG_XNU_MIRO_DISPLAY_ARCHIVE=']
+if sys.argv[2] != '1':
+    keys += ['CONFIG_XNU_MIRO_TOUCH=', 'CONFIG_XNU_MIRO_TOUCH_ARCHIVE=']
+lines = [l for l in p.read_text().splitlines(True) if not l.startswith(tuple(keys))]
 p.write_text(''.join(lines))
-print('defconfig: touch/display probes off')
+print('defconfig: touch probe ' + ('enabled (touch=<n> gated)' if sys.argv[2] == '1' else 'off') + '; display probe off')
 PYEOF
 
 ./unixnu defconfig miro_defconfig -D "$ROOT/unixnu-miro" --os "${OS_VER}"
