@@ -1,0 +1,210 @@
+--- a/drivers/MiroUfs/MiroUfs.cpp
++++ b/drivers/MiroUfs/MiroUfs.cpp
+@@ -1745,6 +1745,7 @@
+   char label[32] = {};
+   uint8_t *bounce = nullptr;
+   IOLock *windowLock = nullptr;
++  IOLock *exposeLock = nullptr;
+   IOBlockStorageDriver *storageDriver = nullptr;
+   IOMedia *volumeMedia = nullptr;
+   IOMediaBSDClient *bsdClient = nullptr;
+@@ -1766,6 +1767,7 @@
+   bool configure (const char *name, uint64_t absoluteOffset, uint64_t size);
+   bool start (IOService *provider) override;
+   bool exposeVolume ();
++  bool exposeVolumeLocked ();
+   bool volumeExposed () const { return volumeRegistered; }
+   void free () override;
+   IOReturn doEjectMedia () override { return kIOReturnUnsupported; }
+@@ -1837,6 +1839,8 @@
+   bytes = size;
+   windowLock = IOLockAlloc ();
+   if (!windowLock) return false;
++  exposeLock = IOLockAlloc ();
++  if (!exposeLock) return false;
+   bounce = static_cast<uint8_t *> (IOMalloc (kDataMax));
+   if (!bounce) {
+     return false;
+@@ -2249,35 +2253,93 @@
+ }
+ 
+ // The storage family's Info.plist personalities are not in this built-in copy, so IOMediaBSDClient
+-// never matches the volume by itself. Attach it by hand, then register the volume only once its
+-// BSD Name exists: IOKitBSDInit matches the UUID and reads BSD Name/Major/Minor right away.
++// never matches the volume by itself. Attach it by hand only after /dev is mounted: creating a BSD
++// node before devfs_kernel_mount() leaves the property set on the IOMedia but no usable /dev node.
++static bool nativeUfsDevfsMounted ()
++{
++  if (!vfs_rootvnode ()) return false;
++  vnode_t vp = NULLVP;
++  if (vnode_lookup ("/dev/null", 0, &vp, vfs_context_current ()) != 0) return false;
++  if (vp) vnode_put (vp);
++  return true;
++}
++
++static void nativeUfsClearBsdProperties (IOMedia *media)
++{
++  if (!media) return;
++  media->removeProperty (kIOBSDNameKey);
++  media->removeProperty (kIOBSDUnitKey);
++  media->removeProperty (kIOBSDMajorKey);
++  media->removeProperty (kIOBSDMinorKey);
++}
++
+ bool NativeUfsBlock::exposeVolume ()
+ {
++  if (!exposeLock) return false;
++  IOLockLock (exposeLock);
++  bool result = exposeVolumeLocked ();
++  IOLockUnlock (exposeLock);
++  return result;
++}
++
++bool NativeUfsBlock::exposeVolumeLocked ()
++{
+   if (volumeRegistered) return true;
+   if (!volumeMedia) return false;
+-  IOMediaBSDClient *client = OSTypeAlloc (IOMediaBSDClient);
+-  if (!client || !client->init () || !client->attach (volumeMedia) || !client->start (volumeMedia)) {
+-    IOLog ("NativeUfs: %s IOMediaBSDClient start failed\n", label);
+-    if (client) { client->detach (volumeMedia); client->release (); }
++  if (!nativeUfsDevfsMounted ()) {
++    if (!devfsWaitLogged) {
++      devfsWaitLogged = true;
++      IOLog ("NativeUfs: %s waiting for /dev mount before BSD node creation\n", label);
++    }
+     return false;
+   }
++  if (!bsdClient) {
++    IOMediaBSDClient *client = OSTypeAlloc (IOMediaBSDClient);
++    if (!client || !client->init () || !client->attach (volumeMedia) || !client->start (volumeMedia)) {
++      IOLog ("NativeUfs: %s IOMediaBSDClient start failed\n", label);
++      if (client) { client->detach (volumeMedia); client->release (); }
++      nativeUfsClearBsdProperties (volumeMedia);
++      return false;
++    }
++    OSString *created = OSDynamicCast (OSString, volumeMedia->getProperty (kIOBSDNameKey));
++    if (!created) {
++      IOLog ("NativeUfs: %s IOMediaBSDClient produced no BSD Name\n", label);
++      client->detach (volumeMedia);
++      client->release ();
++      nativeUfsClearBsdProperties (volumeMedia);
++      return false;
++    }
++    bsdClient = client;
++  }
+   OSString *bsdName = OSDynamicCast (OSString, volumeMedia->getProperty (kIOBSDNameKey));
+-  if (!bsdName) {
+-    // devfs_init() runs in vfsinit(), possibly after this publication thread starts. Leave the
+-    // inert client attached and retry with a fresh one next tick.
++  OSNumber *majorNum = OSDynamicCast (OSNumber, volumeMedia->getProperty (kIOBSDMajorKey));
++  OSNumber *minorNum = OSDynamicCast (OSNumber, volumeMedia->getProperty (kIOBSDMinorKey));
++  if (!bsdName || !majorNum || !minorNum || !bsdName->getLength () || bsdName->getLength () >= 56) {
++    IOLog ("NativeUfs: %s BSD properties incomplete\n", label);
++    return false;
++  }
++  char nodePath[64];
++  snprintf (nodePath, sizeof (nodePath), "/dev/%s", bsdName->getCStringNoCopy ());
++  dev_t expected = static_cast<dev_t> (makedev (majorNum->unsigned32BitValue (), minorNum->unsigned32BitValue ()));
++  vnode_t vp = NULLVP;
++  dev_t actual = NODEV;
++  if (vnode_lookup (nodePath, 0, &vp, vfs_context_current ()) == 0) {
++    actual = vnode_specrdev (vp);
++    vnode_put (vp);
++  }
++  if (actual != expected) {
+     if (!devfsWaitLogged) {
+       devfsWaitLogged = true;
+-      IOLog ("NativeUfs: %s waiting for devfs to create BSD nodes\n", label);
++      IOLog ("NativeUfs: %s BSD node %s not live yet (want %u,%u got %u,%u)\n", label, nodePath,
++             majorNum->unsigned32BitValue (), minorNum->unsigned32BitValue (),
++             (unsigned) ((actual >> 24) & 0xff), (unsigned) (actual & 0xffffff));
+     }
+     return false;
+   }
+-  bsdClient = client;
+   volumeRegistered = true;
+   volumeMedia->registerService ();
+-  OSNumber *major = OSDynamicCast (OSNumber, volumeMedia->getProperty (kIOBSDMajorKey));
+-  OSNumber *minor = OSDynamicCast (OSNumber, volumeMedia->getProperty (kIOBSDMinorKey));
+-  IOLog ("NativeUfs: %s volume registered as %s (%u,%u)\n", label, bsdName->getCStringNoCopy (),
+-         major ? major->unsigned32BitValue () : 0, minor ? minor->unsigned32BitValue () : 0);
++  IOLog ("NativeUfs: %s volume registered as %s (%u,%u) node=%s\n", label, bsdName->getCStringNoCopy (),
++         majorNum->unsigned32BitValue (), minorNum->unsigned32BitValue (), nodePath);
+   return true;
+ }
+ 
+@@ -2389,6 +2451,10 @@
+     IOLockFree (windowLock);
+     windowLock = nullptr;
+   }
++  if (exposeLock) {
++    IOLockFree (exposeLock);
++    exposeLock = nullptr;
++  }
+   IOBlockStorageDevice::free ();
+ }
+ 
+@@ -2516,14 +2582,11 @@
+     candidate = vnode_specrdev (vp);
+     vnode_put (vp);
+   }
+-  if (candidate == NODEV) {
+-    OSNumber *major = OSDynamicCast (OSNumber, media->getProperty (kIOBSDMajorKey));
+-    OSNumber *minor = OSDynamicCast (OSNumber, media->getProperty (kIOBSDMinorKey));
+-    if (major && minor && major->unsigned64BitValue () <= 255 && minor->unsigned64BitValue () <= 0xffffff) {
+-      candidate = static_cast<dev_t> (makedev (major->unsigned32BitValue (), minor->unsigned32BitValue ()));
+-    }
+-  }
+   if (candidate == NODEV) return 0;
++  OSNumber *majorNum = OSDynamicCast (OSNumber, media->getProperty (kIOBSDMajorKey));
++  OSNumber *minorNum = OSDynamicCast (OSNumber, media->getProperty (kIOBSDMinorKey));
++  if (majorNum && minorNum && candidate != static_cast<dev_t> (makedev (majorNum->unsigned32BitValue (),
++      minorNum->unsigned32BitValue ()))) return 0;
+   *device = candidate;
+   strlcpy (path, candidatePath, size);
+   return 1;
+@@ -2534,6 +2597,14 @@
+   if (!device || !path || size < 6) return 0;
+   *device = NODEV;
+   path[0] = 0;
++  // SystemOS is started before vfs_mountroot() completes, so its IOMediaBSDClient cannot be
++  // attached until bsd_init has mounted /dev. load_init_program runs after that mount: expose any
++  // pending windows here (under exposeLock) and wait up to 10 s for the /dev node to go live.
++  for (unsigned attempt = 0; attempt <= 100; attempt++) {
++    for (unsigned i = 0; i < gPending; ++i) {
++      NativeUfsBlock *pending = gPendingDevice[i];
++      if (pending && !pending->volumeExposed ()) pending->exposeVolume ();
++    }
+   for (unsigned pass = 0; pass < 2; pass++) {
+     if (pass == 0 && (!uuid || strlen (uuid) != 36)) continue;
+     OSDictionary *matching = IOService::serviceMatching ("IOMedia");
+@@ -2568,6 +2639,9 @@
+     }
+     iterator->release ();
+   }
++    if (attempt < 100) IOSleep (100);
++  }
++  IOLog ("NativeUfs: volume lookup failed for %s\n", uuid ? uuid : "(size)");
+   return 0;
+ }
+ #endif
+@@ -2611,13 +2685,13 @@
+       for (unsigned tick = 0; tick <= gateTicks; ++tick) {
+         // Create and register the volume media as soon as its window service is up; retried here
+         // because devfs has to be initialized before IOMediaBSDClient can make the BSD nodes.
+-        bool exposed = device->exposeVolume ();
++        device->exposeVolume ();
+ #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+-        ready = exposed && mediaWithUuidExists (uuid, device);
++        ready = mediaWithUuidExists (uuid, device);
+ #else
+-        // No signed policy names a volume UUID, so readiness is the window's own volume existing
+-        // in the registry (not merely the whole IOMedia created by IOBlockStorageDriver).
+-        ready = exposed && mediaUnderWindow (device);
++        // Readiness here is the window media existing; the BSD node is created later, once /dev
++        // is mounted, by native_verified_block_volume_device() on the kernel init path.
++        ready = mediaUnderWindow (device);
+ #endif
+         if (ready || tick == gateTicks) break;
+         IOSleep (100);

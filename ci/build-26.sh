@@ -16,7 +16,10 @@
 set -euo pipefail
 
 KIT="$(cd "$(dirname "$0")" && pwd)"
-# 26O candidate kit: workflow still invokes build-26.sh, hand off to build-26O.sh when present.
+# 26P candidate kit: workflow still invokes build-26.sh, hand off to build-26P.sh (then build-26O.sh).
+if [ -f "$KIT/build-26P.sh" ]; then
+  exec bash "$KIT/build-26P.sh" "$@"
+fi
 if [ -f "$KIT/build-26O.sh" ]; then
   exec bash "$KIT/build-26O.sh" "$@"
 fi
