@@ -11149,6 +11149,7 @@ index d24a9f8..6b5cf27 100644
 +# Linux 本地树写的，逐条打到 macOS CI 的上游系列上时上下文对不上（01/06 都会
 +# 在 git apply 阶段失败）。30 号是对着「pristine + arch + soc + os 系列」这张
 +# 基线的精确差分，只保留板级真正要的改动。
++19-miro-big-mem-bootstrap.patch
 +30-miro-darwin26.patch
 +31-miro-no-amfi-trustcache.patch
 +32-miro-owner-cache-diag.patch
@@ -11169,7 +11170,6 @@ index d24a9f8..6b5cf27 100644
 +# 16-keep-firmware-vbar.patch
 +# 17-miro-fault-ladder.patch
 +# 18-miro-vector-hook.patch
-+# 19-miro-big-mem-bootstrap.patch
 +# 20-miro-panic-backtrace.patch
 +# 21-miro-panic-preprint.patch
 +# 22-miro-panic-selftest.patch
