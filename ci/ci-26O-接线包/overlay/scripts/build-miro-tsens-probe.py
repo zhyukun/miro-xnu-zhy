@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+BOARD_ROOT = Path(os.environ.get('MIRO_BOARD_ROOT', ROOT))
 OUT = ROOT / 'build/miro-tsens'
 CHECK_ONLY = '--check' in sys.argv[1:]
 if not CHECK_ONLY:
@@ -41,10 +42,10 @@ base = list(record['arguments'])
 print(f'tsens probe compile record: {RECORD}')
 
 UNITS = [
-    ROOT / 'package/MiroTsensProbe.c',
-    ROOT / 'drivers/MiroCpuFreq/MiroTsens.c',
+    BOARD_ROOT / 'package/MiroTsensProbe.c',
+    BOARD_ROOT / 'drivers/MiroCpuFreq/MiroTsens.c',
 ]
-includes = ['-I', str(ROOT / 'drivers/MiroCpuFreq')]
+includes = ['-I', str(BOARD_ROOT / 'drivers/MiroCpuFreq')]
 
 for source in UNITS:
     if not source.is_file():
@@ -54,7 +55,7 @@ if record['file'] not in base:
 if CHECK_ONLY:
     print(f'CHECK OK: {len(UNITS)} sources, record dir={record["directory"]}, compiler={record["arguments"][0]}')
     for source in UNITS:
-        print(f'  {source.relative_to(ROOT)}')
+        print(f'  {source}')
     raise SystemExit(0)
 
 objects = []
