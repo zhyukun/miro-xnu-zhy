@@ -295,6 +295,28 @@ APPLY_26S="${KIT}/ci-26S-kit/apply-26s-overlay.py"
 test -f "$APPLY_26S"
 python3 "$APPLY_26S" --board "$ROOT/unixnu-miro"
 
+# ---------------------------------------------------------------- 3.87/6 诊断探针源同步
+# build-miro-*-probe.py 在目标树（tree/package -> unixnu/package）里找 package/*.c；
+# 26M/26O overlay 与 unixnu-miro.diff 把探针 C 源放在板级仓库 unixnu-miro/package，
+# 目标树的 package 只链接 UniXNU 主仓库的 package，不会合并板级 package。
+# 仅在本诊断分支启用探针时把三份只读探针源复制进去；26S 默认不启用时没有副作用。
+if [ "$ENABLE_MIRO_TOUCH_PROBE" = 1 ] || [ "$ENABLE_MIRO_BUTTONS_PROBE" = 1 ] || [ "$ENABLE_MIRO_TSENS_PROBE" = 1 ]; then
+  say "3.87/6 同步只读探针源到 unixnu/package"
+  for f in MiroTouchProbe.c MiroButtonsProbe.c MiroTsensProbe.c; do
+    if [ -f "$ROOT/unixnu-miro/package/$f" ]; then
+      cp -f "$ROOT/unixnu-miro/package/$f" "$ROOT/unixnu/package/$f"
+      echo "  synced $f"
+    else
+      echo "  WARN: $ROOT/unixnu-miro/package/$f missing"
+    fi
+  done
+  for f in MiroTouchProbe.c MiroButtonsProbe.c MiroTsensProbe.c; do
+    if [ "$ENABLE_MIRO_TOUCH_PROBE" = 1 ] && [ "$f" = "MiroTouchProbe.c" ]; then test -f "$ROOT/unixnu/package/$f" || { echo "missing $ROOT/unixnu/package/$f"; exit 1; }; fi
+    if [ "$ENABLE_MIRO_BUTTONS_PROBE" = 1 ] && [ "$f" = "MiroButtonsProbe.c" ]; then test -f "$ROOT/unixnu/package/$f" || { echo "missing $ROOT/unixnu/package/$f"; exit 1; }; fi
+    if [ "$ENABLE_MIRO_TSENS_PROBE" = 1 ] && [ "$f" = "MiroTsensProbe.c" ]; then test -f "$ROOT/unixnu/package/$f" || { echo "missing $ROOT/unixnu/package/$f"; exit 1; }; fi
+  done
+fi
+
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
