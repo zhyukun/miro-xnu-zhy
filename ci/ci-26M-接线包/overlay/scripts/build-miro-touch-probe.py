@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+BOARD_ROOT = Path(os.environ.get('MIRO_BOARD_ROOT', ROOT))
 OUT = ROOT / 'build/miro-touch'
 CHECK_ONLY = '--check' in sys.argv[1:]
 if not CHECK_ONLY:
@@ -45,13 +46,13 @@ base = list(record['arguments'])
 print(f'touch probe compile record: {RECORD}')
 
 UNITS = [
-    ROOT / 'package/MiroTouchProbe.c',
-    ROOT / 'drivers/MiroTouch/MiroTouchClock.c',
-    ROOT / 'drivers/MiroTouch/MiroTouchSpi.c',
-    ROOT / 'drivers/QcomGeniSpi/GeniSpi.c',
+    BOARD_ROOT / 'package/MiroTouchProbe.c',
+    BOARD_ROOT / 'drivers/MiroTouch/MiroTouchClock.c',
+    BOARD_ROOT / 'drivers/MiroTouch/MiroTouchSpi.c',
+    BOARD_ROOT / 'drivers/QcomGeniSpi/GeniSpi.c',
 ]
 
-includes = ['-I', str(ROOT / 'drivers/MiroTouch'), '-I', str(ROOT / 'drivers/QcomGeniSpi')]
+includes = ['-I', str(BOARD_ROOT / 'drivers/MiroTouch'), '-I', str(BOARD_ROOT / 'drivers/QcomGeniSpi')]
 
 for source in UNITS:
     if not source.is_file():
@@ -61,7 +62,7 @@ if record['file'] not in base:
 if CHECK_ONLY:
     print(f'CHECK OK: {len(UNITS)} sources, record dir={record["directory"]}, compiler={record["arguments"][0]}')
     for source in UNITS:
-        print(f'  {source.relative_to(ROOT)}')
+        print(f'  {source}')
     raise SystemExit(0)
 
 objects = []
