@@ -22,6 +22,14 @@ JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
 # 0 keeps 26M/26N behavior (touch probe archive skipped, CONFIG_XNU_MIRO_TOUCH removed).
 # 1 leaves board.toml builder + CONFIG_XNU_MIRO_TOUCH=y in place; probe still only runs
 # when the kernel command line carries touch=<n>.
+# Diagnostic dispatch branch: pushing `ci/26-darwin-probe-all` does not match the
+# push trigger in build-26.yml, but manually running workflow_dispatch on that
+# branch turns on all three read-only probe archives without editing the workflow.
+if [ "${GITHUB_REF_NAME:-}" = "ci/26-darwin-probe-all" ]; then
+  ENABLE_MIRO_TOUCH_PROBE="${ENABLE_MIRO_TOUCH_PROBE:-1}"
+  ENABLE_MIRO_BUTTONS_PROBE="${ENABLE_MIRO_BUTTONS_PROBE:-1}"
+  ENABLE_MIRO_TSENS_PROBE="${ENABLE_MIRO_TSENS_PROBE:-1}"
+fi
 ENABLE_MIRO_TOUCH_PROBE="${ENABLE_MIRO_TOUCH_PROBE:-0}"
 ENABLE_MIRO_BUTTONS_PROBE="${ENABLE_MIRO_BUTTONS_PROBE:-0}"
 ENABLE_MIRO_TSENS_PROBE="${ENABLE_MIRO_TSENS_PROBE:-0}"
