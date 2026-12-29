@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+BOARD_ROOT = Path(os.environ.get('MIRO_BOARD_ROOT', ROOT))
 OUT = ROOT / 'build/miro-buttons'
 CHECK_ONLY = '--check' in sys.argv[1:]
 if not CHECK_ONLY:
@@ -41,11 +42,11 @@ base = list(record['arguments'])
 print(f'buttons probe compile record: {RECORD}')
 
 UNITS = [
-    ROOT / 'package/MiroButtonsProbe.c',
-    ROOT / 'drivers/MiroSpmi/MiroSpmi.c',
-    ROOT / 'drivers/MiroButtons/MiroButtons.c',
+    BOARD_ROOT / 'package/MiroButtonsProbe.c',
+    BOARD_ROOT / 'drivers/MiroSpmi/MiroSpmi.c',
+    BOARD_ROOT / 'drivers/MiroButtons/MiroButtons.c',
 ]
-includes = ['-I', str(ROOT / 'drivers/MiroSpmi'), '-I', str(ROOT / 'drivers/MiroButtons')]
+includes = ['-I', str(BOARD_ROOT / 'drivers/MiroSpmi'), '-I', str(BOARD_ROOT / 'drivers/MiroButtons')]
 
 for source in UNITS:
     if not source.is_file():
@@ -55,7 +56,7 @@ if record['file'] not in base:
 if CHECK_ONLY:
     print(f'CHECK OK: {len(UNITS)} sources, record dir={record["directory"]}, compiler={record["arguments"][0]}')
     for source in UNITS:
-        print(f'  {source.relative_to(ROOT)}')
+        print(f'  {source}')
     raise SystemExit(0)
 
 objects = []
