@@ -302,7 +302,7 @@ python3 "$APPLY_26S" --board "$ROOT/unixnu-miro"
 # 仅在本诊断分支启用探针时把三份只读探针源复制进去；26S 默认不启用时没有副作用。
 if [ "$ENABLE_MIRO_TOUCH_PROBE" = 1 ] || [ "$ENABLE_MIRO_BUTTONS_PROBE" = 1 ] || [ "$ENABLE_MIRO_TSENS_PROBE" = 1 ]; then
   say "3.87/6 同步只读探针源到 unixnu/package"
-  export MIRO_BOARD_ROOT="/unixnu-miro"
+  export MIRO_BOARD_ROOT="$ROOT/unixnu-miro"
   for f in MiroTouchProbe.c MiroButtonsProbe.c MiroTsensProbe.c; do
     if [ -f "$ROOT/unixnu-miro/package/$f" ]; then
       cp -f "$ROOT/unixnu-miro/package/$f" "$ROOT/unixnu/package/$f"
