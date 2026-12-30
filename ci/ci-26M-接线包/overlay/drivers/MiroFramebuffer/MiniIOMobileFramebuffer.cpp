@@ -598,6 +598,29 @@ IOMobileFramebuffer::start(IOService * provider)
 	/* for who draws with the GPU (userland/src/eagl.c): a frame need not be waited for before it is handed over */
 	setProperty("MiroWaitsForGPU", kOSBooleanTrue);
 	publishModes();
+	/*
+	 * iOS 26.6.2 IOMobileFramebuffer.framework's IOMobileFramebufferOpen()
+	 * reads canvas-width/canvas-height as 4-byte data from the service's
+	 * IOService parent (the display-subsystem provider) and GainMapVersion
+	 * as a CFNumber from the service itself.  Publish both so the framework
+	 * does not fall back to its compiled-in display dimensions.
+	 */
+	{
+		uint32_t canvasWidth = fWidth;
+		uint32_t canvasHeight = fHeight;
+		OSNumber * gainMapVersion = OSNumber::withNumber((uint64_t) 0, 32);
+
+		setProperty("canvas-width", &canvasWidth, sizeof(canvasWidth));
+		setProperty("canvas-height", &canvasHeight, sizeof(canvasHeight));
+		if (gainMapVersion != NULL) {
+			setProperty("GainMapVersion", gainMapVersion);
+			gainMapVersion->release();
+		}
+		if (provider != NULL) {
+			provider->setProperty("canvas-width", &canvasWidth, sizeof(canvasWidth));
+			provider->setProperty("canvas-height", &canvasHeight, sizeof(canvasHeight));
+		}
+	}
 	setName("disp0");
 	registerService();
 	return true;
