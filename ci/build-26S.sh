@@ -299,6 +299,12 @@ APPLY_26AF="${KIT}/ci-26AF-kit/apply-26af-overlay.py"
 test -f "$APPLY_26AF"
 python3 "$APPLY_26AF" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
 
+# ---------------------------------------------------------------- 3.89/6 26AG overlay
+say "3.89/6 应用 26AG overlay（Sandbox container-expected syscall shim + panic header 静态兜底）"
+APPLY_26AG="${KIT}/ci-26AG-kit/apply-26ag-overlay.py"
+test -f "$APPLY_26AG"
+python3 "$APPLY_26AG" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
+
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
