@@ -293,6 +293,12 @@ APPLY_26AE="${KIT}/ci-26AE-kit/apply-26ae-overlay.py"
 test -f "$APPLY_26AE"
 python3 "$APPLY_26AE" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
 
+# ---------------------------------------------------------------- 3.88/6 26AF overlay
+say "3.88/6 应用 26AF overlay（NativeRamBlock 手动挂 IOBlockStorageDriver + IOMedia 扫描诊断）"
+APPLY_26AF="${KIT}/ci-26AF-kit/apply-26af-overlay.py"
+test -f "$APPLY_26AF"
+python3 "$APPLY_26AF" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
+
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
