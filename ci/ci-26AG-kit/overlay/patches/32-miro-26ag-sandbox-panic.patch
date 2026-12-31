@@ -1,0 +1,69 @@
+diff --git a/pexpert/arm/pe_init.c b/pexpert/arm/pe_init.c
+index 70c5956..7c9f76d 100644
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -125,9 +125,24 @@ pe_init_fill_buffer_from_property(DTEntry entry, const char *property_name, char
+ 	}
+ }
+ 
++/* MIRO 26AG: local panic log region when the boot DT has no pram panic entry. */
++static uint8_t miro_panic_fallback_buf[128 * 1024] __attribute__((aligned(4096)));
++
+ static void
+ check_for_panic_log(void)
+ {
++	/*
++	 * miro's boot DT does not expose pram/embedded-panic-log-size, so upstream
++	 * leaves gPanicBase and panic_info NULL. A panic then dereferences NULL in
++	 * SavePanicInfo and asserts in PE_update_panicheader_nestedpanic. Keep a
++	 * valid local header/text buffer; a usable DT region below overrides it.
++	 */
++	gPanicBase = (vm_offset_t)miro_panic_fallback_buf;
++	gPanicSize = sizeof(miro_panic_fallback_buf);
++	panic_text_len = gPanicSize - sizeof(struct embedded_panic_header);
++	panic_info = (struct embedded_panic_header *)gPanicBase;
++	bzero(miro_panic_fallback_buf, sizeof(miro_panic_fallback_buf));
++
+ #if defined(PLATFORM_PANIC_LOG_PADDR) && !(defined(XNU_DT_PANIC_REGION) && XNU_DT_PANIC_REGION)
+ 	gPanicBase = ml_io_map_wcomb(PLATFORM_PANIC_LOG_PADDR, PLATFORM_PANIC_LOG_SIZE);
+ 	panic_text_len = PLATFORM_PANIC_LOG_SIZE - sizeof(struct embedded_panic_header);
+@@ -176,10 +191,11 @@ check_for_panic_log(void)
+ 		return;
+ 	}
+ 
+-	gPanicBase = ml_io_map_wcomb(reg_prop[0], panic_region_length[0]);
+-	if (!gPanicBase) {
++	vm_offset_t mapped_panic = ml_io_map_wcomb(reg_prop[0], panic_region_length[0]);
++	if (!mapped_panic) {
+ 		return;
+ 	}
++	gPanicBase = mapped_panic;
+ 
+ 	/* Deduct the size of the panic header from the panic region size */
+ 	panic_text_len = panic_region_length[0] - sizeof(struct embedded_panic_header);
+diff --git a/security/mac_base.c b/security/mac_base.c
+index 9f90247..16ecec1 100644
+--- a/security/mac_base.c
++++ b/security/mac_base.c
+@@ -1573,6 +1573,21 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)
+ 	if (error) {
+ 		return error;
+ 	}
++	/*
++	 * MIRO 26AG: the native-only prelink has no com.apple.security.sandbox
++	 * policy, so launchd PID 1's _container_init() query (call 67) gets
++	 * ENOPOLICY and aborts. The caller already zeroed both output slots;
++	 * report success without container expectations so PID 1 can continue.
++	 */
++	if (strcmp(target, "Sandbox") == 0 && uap->call == 0x43) {
++		static int miro_sandbox_expected_logged = 0;
++		if (!miro_sandbox_expected_logged) {
++			miro_sandbox_expected_logged = 1;
++			printf("MIRO SANDBOX shim: Sandbox call=%d pid=%d -> 0 (container expected=0)\n",
++			    (int)uap->call, p ? p->p_pid : -1);
++		}
++		return 0;
++	}
+ 	AUDIT_ARG(value32, uap->call);
+ 	AUDIT_ARG(mac_string, target);
+ 
