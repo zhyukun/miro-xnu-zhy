@@ -534,6 +534,15 @@ if [ "${RC:-1}" != 0 ]; then
   say "3.97/6 开发内核构建失败 rc=$RC，收集归档日志并停止"
   mkdir -p "$ROOT/artifacts"
   find "$ROOT/unixnu/out" -type f -path '*/miro/logs/*.log' -exec cp -v {} "$ROOT/artifacts/" \; || true
+  # 26AI: preserve every recent *.log (flattened path) and surface compile errors in the job log.
+  find "$ROOT" -type f -name '*.log' -mmin -180 -size -100M 2>/dev/null | while IFS= read -r f; do
+    rel=$(printf '%s' "$f" | sed "s#^$ROOT/##; s#/#__#g")
+    cp "$f" "$ROOT/artifacts/$rel" 2>/dev/null || true
+  done || true
+  echo "=== 26AI compile error lines ==="
+  find "$ROOT" -type f -name '*.log' -mmin -180 2>/dev/null | while IFS= read -r f; do
+    grep -n -iE 'error:|fatal error|error generated|ld: error|undefined symbol|Undefined symbols' "$f" 2>/dev/null | tail -n 40 | sed "s#^#$f: #" || true
+  done | tail -n 160 || true
   exit "$RC"
 fi
 
