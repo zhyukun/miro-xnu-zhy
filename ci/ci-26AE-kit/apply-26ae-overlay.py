@@ -145,15 +145,12 @@ def main() -> int:
         )
         t = rep(
             t,
-            "+\tint data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);\n"
-            "+\tif (data_error) panic(\"offline scratch Data mount failed: %d\", data_error);\n",
-            "+\tint data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);\n"
-            "+\tif (data_error) {\n"
-            "+\t\tprintf(\"MIRO DATA panic err=%d stage=%d persist=%u ram_ready=%u\\n\",\n"
-            "+\t\t    data_error, native_owner_data_stage, native_data_persist_state, native_ram_block_ready);\n"
-            "+\t\tpanic(\"offline scratch Data mount failed: %d\", data_error);\n"
-            "+\t}\n",
-            "load_init_program panic",
+            "+done:\n+\tif (data_root) vnode_put(data_root);\n",
+            "+done:\n"
+            "+\tprintf(\"MIRO DATA done err=%d stage=%d persist=%u ram_ready=%u\\n\",\n"
+            "+\t    error, native_owner_data_stage, native_data_persist_state, native_ram_block_ready);\n"
+            "+\tif (data_root) vnode_put(data_root);\n",
+            "offline-owner done diag",
         )
         pp.write_text(t)
         print("26AE overlay: offline-owner hunk headers fixed:", fix_hunks(pp))
@@ -185,7 +182,7 @@ def main() -> int:
         if marker not in ram:
             raise SystemExit(f"self-check missing NativeRamBlock marker {marker}")
     xpp = pp.read_text()
-    for marker in ("MIRO DATA lookup", "MIRO DATA seed ok", "MIRO DATA mount failed", "MIRO DATA panic"):
+    for marker in ("MIRO DATA lookup", "MIRO DATA seed ok", "MIRO DATA mount failed", "MIRO DATA done"):
         if marker not in xpp:
             raise SystemExit(f"self-check missing XNU marker {marker}")
     p30t = p30.read_text()
