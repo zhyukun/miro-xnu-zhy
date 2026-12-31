@@ -1,0 +1,49 @@
+--- a/bsd/kern/kern_cs.c
++++ b/bsd/kern/kern_cs.c
+@@ -924,6 +924,18 @@
+ {
+ 	struct cs_blob *csblob;
+ 
++	/*
++	 * MIRO 26AH: this native-only kernel has no AMFI/trust-cache bridge, so
++	 * launchd PID 1 has no cs_blob and would look like a non-platform binary.
++	 * Its startup sysctlbyname("kern.hostname", ... write ...) then returns
++	 * EPERM in sysctl_hostname(), and launchd's fatal-errno helper calls
++	 * __os_assert_log(1) -> __os_crash. launchd is a platform binary on iOS;
++	 * preserve that property for PID 1 while code signing is absent.
++	 */
++	if (p != NULL && proc_getpid(p) == 1) {
++		return 1;
++	}
++
+ 	csblob = csproc_get_blob(p);
+ 
+ 	/* If there is no csblob this returns 0 because
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -185,6 +185,25 @@
+ skip_syscall:
+ #endif /* CONFIG_MACF */
+ 
++	/*
++	 * MIRO 26AH diagnostic: log every distinct syscall that returns EPERM to
++	 * launchd PID 1, with the saved user PC/LR so a fatal assertion can be
++	 * traced to its syscall wrapper/caller without a user core file.
++	 */
++	if (__improbable(error == EPERM && pid == 1)) {
++		static uint8_t miro_pid1_eperm_logged[1024];
++		if (code < sizeof(miro_pid1_eperm_logged) && !miro_pid1_eperm_logged[code]) {
++			uint64_t upc = 0, ulr = 0;
++			miro_pid1_eperm_logged[code] = 1;
++			if (is_saved_state64(state)) {
++				upc = saved_state64(state)->pc;
++				ulr = saved_state64(state)->lr;
++			}
++			printf("MIRO PID1 EPERM syscall=%u pc=0x%llx lr=0x%llx\n",
++			    (unsigned int)code, (unsigned long long)upc, (unsigned long long)ulr);
++		}
++	}
++
+ 	unix_syscall_kprintf("code %d, error %d, results %x, %x (pid %d - %s, tid %lld)\n", code, error,
+ 	    uthread->uu_rval[0], uthread->uu_rval[1],
+ 	    pid, get_bsdtask_info(current_task()) ? proc->p_comm : "unknown", thread_tid(current_thread()));
