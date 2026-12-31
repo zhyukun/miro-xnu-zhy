@@ -145,11 +145,11 @@ def main() -> int:
         )
         t = rep(
             t,
-            "+done:\n+\tif (data_root) vnode_put(data_root);\n",
-            "+done:\n"
+            "+\tnative_owner_data_status = error;\n+\treturn error;\n",
+            "+\tnative_owner_data_status = error;\n"
             "+\tprintf(\"MIRO DATA done err=%d stage=%d persist=%u ram_ready=%u\\n\",\n"
             "+\t    error, native_owner_data_stage, native_data_persist_state, native_ram_block_ready);\n"
-            "+\tif (data_root) vnode_put(data_root);\n",
+            "+\treturn error;\n",
             "offline-owner done diag",
         )
         pp.write_text(t)
