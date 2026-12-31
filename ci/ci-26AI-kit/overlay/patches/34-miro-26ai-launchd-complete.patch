@@ -1,0 +1,266 @@
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index d019be6..2786b38 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -203,6 +203,24 @@ skip_syscall:
+ 			    (unsigned int)code, (unsigned long long)upc, (unsigned long long)ulr);
+ 		}
+ 	}
++	/*
++	 * MIRO 26AI diagnostic: also name the first non-EPERM failure of each
++	 * syscall made by launchd PID 1 (EACCES/ENOSYS/ENOENT/EINVAL/...), so a
++	 * new startup blocker is visible on the kernel console without a core.
++	 */
++	if (__improbable(error != 0 && error != EPERM && pid == 1)) {
++		static uint8_t miro_pid1_err_logged[1024];
++		if (code < sizeof(miro_pid1_err_logged) && !miro_pid1_err_logged[code]) {
++			uint64_t upc = 0, ulr = 0;
++			miro_pid1_err_logged[code] = 1;
++			if (is_saved_state64(state)) {
++				upc = saved_state64(state)->pc;
++				ulr = saved_state64(state)->lr;
++			}
++			printf("MIRO PID1 ERR errno=%d syscall=%u pc=0x%llx lr=0x%llx\n",
++			    error, (unsigned int)code, (unsigned long long)upc, (unsigned long long)ulr);
++		}
++	}
+ 
+ 	unix_syscall_kprintf("code %d, error %d, results %x, %x (pid %d - %s, tid %lld)\n", code, error,
+ 	    uthread->uu_rval[0], uthread->uu_rval[1],
+diff --git a/bsd/kern/kern_cs.c b/bsd/kern/kern_cs.c
+index 9303f7c..5eb9a21 100644
+--- a/bsd/kern/kern_cs.c
++++ b/bsd/kern/kern_cs.c
+@@ -939,9 +939,17 @@ csproc_get_platform_binary(struct proc *p)
+ 
+ 	csblob = csproc_get_blob(p);
+ 
+-	/* If there is no csblob this returns 0 because
+-	 *  it is true that it is not a platform binary */
+-	return (csblob == NULL) ? 0 : csblob->csb_platform_binary;
++	/*
++	 * MIRO 26AI: with no AMFI/trust-cache bridge every executable loaded from
++	 * the Apple iOS rootfs lacks a validated cs_blob.  Treat blob-less
++	 * processes as platform binaries too, so xpcproxy and launchd's service
++	 * children keep the same platform property they have on real iOS; a
++	 * process that does have a blob still reports its real flag.
++	 */
++	if (csblob == NULL) {
++		return 1;
++	}
++	return csblob->csb_platform_binary;
+ }
+ 
+ int
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+index c042db6..888b000 100644
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -1571,6 +1571,8 @@ IOUserClient::copyClientEntitlementsVnode(vnode_t vnode, off_t offset)
+ 	return entitlements;
+ }
+ 
++extern "C" boolean_t miro_launchd_entitlement_present(proc_t proc, const char *entitlement);
++
+ OSObject *
+ IOUserClient::copyClientEntitlement( task_t task,
+     const char * entitlement )
+@@ -1597,6 +1599,13 @@ IOUserClient::copyClientEntitlement( task_t task,
+ 	 * rather than dereferencing a NULL interface.
+ 	 */
+ 	if (amfi == NULL) {
++		/*
++		 * MIRO 26AI: launchd PID 1 holds the real boolean entitlements from
++		 * its code signature; AMFI is absent, so expose them as OSBoolean.
++		 */
++		if (miro_launchd_entitlement_present(proc, entitlement)) {
++			return kOSBooleanTrue;
++		}
+ 		return NULL;
+ 	}
+ 
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index fe18595..f16a321 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -40,6 +40,7 @@ extern "C" {
+ #include <libkern/amfi/amfi.h>
+ #include <sys/codesign.h>
+ #include <sys/code_signing.h>
++#include <sys/proc.h>
+ #include <vm/pmap.h>
+ #include <vm/vm_map.h>
+ #include <pexpert/pexpert.h>
+@@ -1618,6 +1619,97 @@ copyOSStringAsCString(OSString *string)
+ 	return c_string;
+ }
+ 
++/*
++ * MIRO 26AI: launchd's own code signature lists the platform entitlements it
++ * expects from AMFI.  This native-only kernel has no AMFI kext, so all IOKit
++ * entitlement queries currently return false, which denies launchd PID 1 the
++ * permissions it legitimately holds (roots_installed, pivot-root, spawn
++ * subsystem root, trust-cache loading, signal delegation, etc.).  Return the
++ * real launchd entitlement set for PID 1 only; every other process still sees
++ * "no entitlement".
++ */
++static const char * const miro_launchd_bool_entitlements[] = {
++	"com.apple.apfs.get-dev-by-role",
++	"com.apple.developer.hardened-process",
++	"com.apple.developer.hardened-process.hardened-heap",
++	"com.apple.private.amfi.can-allow-non-platform",
++	"com.apple.private.delegate-signals",
++	"com.apple.private.iokit.system-nvram-allow",
++	"com.apple.private.kernel.darkboot",
++	"com.apple.private.kernel.system-override",
++	"com.apple.private.persona-mgmt",
++	"com.apple.private.record_system_event",
++	"com.apple.private.roots-installed-read-write",
++	"com.apple.private.security.disk-device-access",
++	"com.apple.private.security.signal-critical-processes",
++	"com.apple.private.security.signal-exempt",
++	"com.apple.private.security.storage.driverkitd",
++	"com.apple.private.security.storage.launchd",
++	"com.apple.private.security.system-mount-authority",
++	"com.apple.private.set-atm-diagnostic-flag",
++	"com.apple.private.spawn-panic-crash-behavior",
++	"com.apple.private.spawn-subsystem-root",
++	"com.apple.private.vfs.allow-low-space-writes",
++	"com.apple.private.vfs.graftdmg",
++	"com.apple.private.vfs.pivot-root",
++	"com.apple.rootless.restricted-block-devices",
++	"com.apple.rootless.storage.early_boot_mount",
++	"com.apple.rootless.volume.Preboot",
++	"com.apple.security.network.server",
++	"com.apple.security.script-restrictions",
++};
++
++static const char * const miro_launchd_trustcache_values[] = {
++		"cryptex1.boot.os",
++		"cryptex1.boot.app",
++		"cryptex1.safari-downlevel",
++		"cryptex1.generic",
++};
++
++extern "C" boolean_t
++miro_launchd_entitlement_boolean(proc_t proc, const char *entitlement)
++{
++	if (proc == NULL || proc_getpid(proc) != 1 || entitlement == NULL) {
++		return false;
++	}
++	for (size_t i = 0; i < sizeof(miro_launchd_bool_entitlements) / sizeof(miro_launchd_bool_entitlements[0]); i++) {
++		if (strcmp(entitlement, miro_launchd_bool_entitlements[i]) == 0) {
++			return true;
++		}
++	}
++	return false;
++}
++
++extern "C" boolean_t
++miro_launchd_entitlement_present(proc_t proc, const char *entitlement)
++{
++	if (miro_launchd_entitlement_boolean(proc, entitlement)) {
++		return true;
++	}
++	if (proc != NULL && proc_getpid(proc) == 1 && entitlement != NULL &&
++	    strcmp(entitlement, "com.apple.private.pmap.load-trust-cache") == 0) {
++		return true;
++	}
++	return false;
++}
++
++extern "C" boolean_t
++miro_launchd_entitlement_string(proc_t proc, const char *entitlement, const char *value)
++{
++	if (proc == NULL || proc_getpid(proc) != 1 || entitlement == NULL || value == NULL) {
++		return false;
++	}
++	if (strcmp(entitlement, "com.apple.private.pmap.load-trust-cache") != 0) {
++		return false;
++	}
++	for (size_t i = 0; i < sizeof(miro_launchd_trustcache_values) / sizeof(miro_launchd_trustcache_values[0]); i++) {
++		if (strcmp(value, miro_launchd_trustcache_values[i]) == 0) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ extern "C" OS_ALWAYS_INLINE boolean_t
+ IOCurrentTaskHasStringEntitlement(const char *entitlement, const char *value)
+ {
+@@ -1647,7 +1739,7 @@ IOTaskHasStringEntitlement(task_t task, const char *entitlement, const char *val
+ 	 * rather than dereferencing a NULL interface.
+ 	 */
+ 	if (amfi == NULL) {
+-		return false;
++		return miro_launchd_entitlement_string(proc, entitlement, value);
+ 	}
+ 
+ 	kern_return_t ret = amfi->OSEntitlements.queryEntitlementStringWithProc(
+@@ -1699,7 +1791,7 @@ IOTaskHasEntitlement(task_t task, const char *entitlement)
+ 	 * rather than dereferencing a NULL interface.
+ 	 */
+ 	if (amfi == NULL) {
+-		return false;
++		return miro_launchd_entitlement_boolean(proc, entitlement);
+ 	}
+ 
+ 	kern_return_t ret = amfi->OSEntitlements.queryEntitlementBooleanWithProc(
+@@ -1845,7 +1937,7 @@ IOTaskHasEntitlementAsBooleanOrObject(task_t task, const char *entitlement)
+ 	 * rather than dereferencing a NULL interface.
+ 	 */
+ 	if (amfi == NULL) {
+-		return false;
++		return miro_launchd_entitlement_present(proc, entitlement);
+ 	}
+ 
+ 	kern_return_t ret = amfi->OSEntitlements.queryEntitlementBooleanWithProc(
+diff --git a/security/mac_base.c b/security/mac_base.c
+index 16ecec1..a5fdb6d 100644
+--- a/security/mac_base.c
++++ b/security/mac_base.c
+@@ -1574,17 +1574,33 @@ __mac_syscall(proc_t p, struct __mac_syscall_args *uap, int *retv __unused)
+ 		return error;
+ 	}
+ 	/*
+-	 * MIRO 26AG: the native-only prelink has no com.apple.security.sandbox
+-	 * policy, so launchd PID 1's _container_init() query (call 67) gets
+-	 * ENOPOLICY and aborts. The caller already zeroed both output slots;
+-	 * report success without container expectations so PID 1 can continue.
++	 * MIRO 26AI: the native-only prelink has no com.apple.security.sandbox
++	 * policy.  All userspace Sandbox requests from launchd/xpcproxy (container
++	 * query 0x43, sandbox_check, extension consume/release, profile apply,
++	 * spawnattrs) would otherwise get ENOPOLICY and abort/fail.  Return success
++	 * for every Sandbox op; keep the exact 26AG call=67 line for the test sheet
++	 * and log the first occurrence of each other call once for diagnosis.
+ 	 */
+-	if (strcmp(target, "Sandbox") == 0 && uap->call == 0x43) {
+-		static int miro_sandbox_expected_logged = 0;
+-		if (!miro_sandbox_expected_logged) {
+-			miro_sandbox_expected_logged = 1;
+-			printf("MIRO SANDBOX shim: Sandbox call=%d pid=%d -> 0 (container expected=0)\n",
+-			    (int)uap->call, p ? p->p_pid : -1);
++	if (strcmp(target, "Sandbox") == 0) {
++		static uint8_t miro_sandbox_logged[256];
++		static int miro_sandbox_other_logged = 0;
++		int mcall = (int)uap->call;
++		if (mcall == 0x43) {
++			if (!miro_sandbox_logged[0x43]) {
++				miro_sandbox_logged[0x43] = 1;
++				printf("MIRO SANDBOX shim: Sandbox call=%d pid=%d -> 0 (container expected=0)\n",
++				    mcall, p ? p->p_pid : -1);
++			}
++		} else if (mcall >= 0 && mcall < 256) {
++			if (!miro_sandbox_logged[mcall]) {
++				miro_sandbox_logged[mcall] = 1;
++				printf("MIRO SANDBOX shim: Sandbox call=%d pid=%d -> 0\n",
++				    mcall, p ? p->p_pid : -1);
++			}
++		} else if (!miro_sandbox_other_logged) {
++			miro_sandbox_other_logged = 1;
++			printf("MIRO SANDBOX shim: Sandbox call=%d pid=%d -> 0\n",
++			    mcall, p ? p->p_pid : -1);
+ 		}
+ 		return 0;
+ 	}
