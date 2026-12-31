@@ -311,6 +311,12 @@ APPLY_26AH="${KIT}/ci-26AH-kit/apply-26ah-overlay.py"
 test -f "$APPLY_26AH"
 python3 "$APPLY_26AH" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
 
+# ---------------------------------------------------------------- 3.91/6 26AI overlay
+say "3.91/6 应用 26AI overlay（launchd 依赖补全：全量 Sandbox shim + platform binary 扩展 + PID1 真实 entitlements + PID1 ERR 诊断）"
+APPLY_26AI="${KIT}/ci-26AI-kit/apply-26ai-overlay.py"
+test -f "$APPLY_26AI"
+python3 "$APPLY_26AI" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
+
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
