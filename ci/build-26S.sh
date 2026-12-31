@@ -305,6 +305,12 @@ APPLY_26AG="${KIT}/ci-26AG-kit/apply-26ag-overlay.py"
 test -f "$APPLY_26AG"
 python3 "$APPLY_26AG" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
 
+# ---------------------------------------------------------------- 3.90/6 26AH overlay
+say "3.90/6 应用 26AH overlay（launchd PID1 platform-binary hostname 修复 + PID1 EPERM syscall 诊断）"
+APPLY_26AH="${KIT}/ci-26AH-kit/apply-26ah-overlay.py"
+test -f "$APPLY_26AH"
+python3 "$APPLY_26AH" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
+
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
