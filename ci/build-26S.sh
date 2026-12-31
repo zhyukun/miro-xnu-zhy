@@ -287,6 +287,12 @@ APPLY_26S="${KIT}/ci-26S-kit/apply-26s-overlay.py"
 test -f "$APPLY_26S"
 python3 "$APPLY_26S" --board "$ROOT/unixnu-miro"
 
+# ---------------------------------------------------------------- 3.87/6 26AE overlay
+say "3.87/6 应用 26AE overlay（Data 挂载诊断 + panic 写 oops + 可选 seed 等待）"
+APPLY_26AE="${KIT}/ci-26AE-kit/apply-26ae-overlay.py"
+test -f "$APPLY_26AE"
+python3 "$APPLY_26AE" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
+
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
