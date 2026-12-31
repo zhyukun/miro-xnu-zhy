@@ -80,7 +80,7 @@ index c042db6..888b000 100644
  	}
  
 diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
-index fe18595..49274d8 100644
+index fe18595..d5ada48 100644
 --- a/iokit/bsddev/IOKitBSDInit.cpp
 +++ b/iokit/bsddev/IOKitBSDInit.cpp
 @@ -40,6 +40,7 @@ extern "C" {
@@ -91,19 +91,15 @@ index fe18595..49274d8 100644
  #include <vm/pmap.h>
  #include <vm/vm_map.h>
  #include <pexpert/pexpert.h>
-@@ -1182,6 +1183,11 @@ IOBSDGetPlatformUUID( uuid_t uuid, mach_timespec_t timeout )
+@@ -1181,7 +1182,6 @@ IOBSDGetPlatformUUID( uuid_t uuid, mach_timespec_t timeout )
+ 	return KERN_SUCCESS;
  }
  } /* extern "C" */
- 
-+/* MIRO 26AI: proc_getpid() prototypes for the launchd entitlement helpers below. */
-+#include <sys/proc_internal.h>
-+/* MIRO 26AI: proc_internal.h declares this without extern "C"; keep the C symbol. */
-+extern "C" pid_t proc_getpid(proc_t);
-+
+-
  /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
  
  #include <sys/conf.h>
-@@ -1618,6 +1624,97 @@ copyOSStringAsCString(OSString *string)
+@@ -1618,6 +1618,97 @@ copyOSStringAsCString(OSString *string)
  	return c_string;
  }
  
@@ -157,7 +153,7 @@ index fe18595..49274d8 100644
 +extern "C" boolean_t
 +miro_launchd_entitlement_boolean(proc_t proc, const char *entitlement)
 +{
-+	if (proc == NULL || proc_getpid(proc) != 1 || entitlement == NULL) {
++	if (proc == NULL || proc_pid(proc) != 1 || entitlement == NULL) {
 +		return false;
 +	}
 +	for (size_t i = 0; i < sizeof(miro_launchd_bool_entitlements) / sizeof(miro_launchd_bool_entitlements[0]); i++) {
@@ -174,7 +170,7 @@ index fe18595..49274d8 100644
 +	if (miro_launchd_entitlement_boolean(proc, entitlement)) {
 +		return true;
 +	}
-+	if (proc != NULL && proc_getpid(proc) == 1 && entitlement != NULL &&
++	if (proc != NULL && proc_pid(proc) == 1 && entitlement != NULL &&
 +	    strcmp(entitlement, "com.apple.private.pmap.load-trust-cache") == 0) {
 +		return true;
 +	}
@@ -184,7 +180,7 @@ index fe18595..49274d8 100644
 +extern "C" boolean_t
 +miro_launchd_entitlement_string(proc_t proc, const char *entitlement, const char *value)
 +{
-+	if (proc == NULL || proc_getpid(proc) != 1 || entitlement == NULL || value == NULL) {
++	if (proc == NULL || proc_pid(proc) != 1 || entitlement == NULL || value == NULL) {
 +		return false;
 +	}
 +	if (strcmp(entitlement, "com.apple.private.pmap.load-trust-cache") != 0) {
@@ -201,7 +197,7 @@ index fe18595..49274d8 100644
  extern "C" OS_ALWAYS_INLINE boolean_t
  IOCurrentTaskHasStringEntitlement(const char *entitlement, const char *value)
  {
-@@ -1647,7 +1744,7 @@ IOTaskHasStringEntitlement(task_t task, const char *entitlement, const char *val
+@@ -1647,7 +1738,7 @@ IOTaskHasStringEntitlement(task_t task, const char *entitlement, const char *val
  	 * rather than dereferencing a NULL interface.
  	 */
  	if (amfi == NULL) {
@@ -210,7 +206,7 @@ index fe18595..49274d8 100644
  	}
  
  	kern_return_t ret = amfi->OSEntitlements.queryEntitlementStringWithProc(
-@@ -1699,7 +1796,7 @@ IOTaskHasEntitlement(task_t task, const char *entitlement)
+@@ -1699,7 +1790,7 @@ IOTaskHasEntitlement(task_t task, const char *entitlement)
  	 * rather than dereferencing a NULL interface.
  	 */
  	if (amfi == NULL) {
@@ -219,7 +215,7 @@ index fe18595..49274d8 100644
  	}
  
  	kern_return_t ret = amfi->OSEntitlements.queryEntitlementBooleanWithProc(
-@@ -1845,7 +1942,7 @@ IOTaskHasEntitlementAsBooleanOrObject(task_t task, const char *entitlement)
+@@ -1845,7 +1936,7 @@ IOTaskHasEntitlementAsBooleanOrObject(task_t task, const char *entitlement)
  	 * rather than dereferencing a NULL interface.
  	 */
  	if (amfi == NULL) {
