@@ -39,6 +39,12 @@ main() {
     git -C "$WORK/UniXNU" fetch --depth 1 origin "$UNIXNU_SHA"
   }
   git -C "$WORK/UniXNU" checkout -q FETCH_HEAD
+  echo "→ fetch DarwinBoot submodule (packed_ramdisk.py)"
+  git -C "$WORK/UniXNU" submodule update --init --depth 1 -- drivers/DarwinBoot || {
+    sleep 10
+    git -C "$WORK/UniXNU" submodule update --init --depth 1 -- drivers/DarwinBoot
+  }
+  test -f "$WORK/UniXNU/drivers/DarwinBoot/Test/packed_ramdisk.py"
   cp "$KIT/ci-26AO-seed-kit/make-data-seed-fixed.py" "$WORK/UniXNU/scripts/make-data-seed.py"
   "$PY" -m py_compile "$WORK/UniXNU/scripts/make-data-seed.py"
   shasum -a 256 "$KIT/ci-26AO-seed-kit/make-data-seed-fixed.py" "$WORK/UniXNU/scripts/make-data-seed.py"
