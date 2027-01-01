@@ -323,6 +323,12 @@ APPLY_26AJ="${KIT}/ci-26AJ-kit/apply-26aj-overlay.py"
 test -f "$APPLY_26AJ"
 python3 "$APPLY_26AJ" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
 
+# ---------------------------------------------------------------- 3.93/6 26AP overlay
+say "3.93/6 应用 26AP overlay（Data 树目录补齐/属主修复：logd 的 diagnostics/timesync/uuidtext = _logd 272:272 0711 + logd 崩溃记录）"
+APPLY_26AP="${KIT}/ci-26AP-kit/apply-26ap-overlay.py"
+test -f "$APPLY_26AP"
+python3 "$APPLY_26AP" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
+
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
