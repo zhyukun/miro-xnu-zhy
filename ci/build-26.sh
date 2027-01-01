@@ -18,6 +18,13 @@ set -euo pipefail
 KIT="$(cd "$(dirname "$0")" && pwd)"
 # 26P candidate kit: workflow still invokes build-26.sh, hand off to build-26P.sh (then build-26O.sh).
 # 26S 优先
+# 26AO seed mode: the existing build-26 workflow calls this script with
+# OS_VER=seed; avoid touching workflow files and run the macOS seed job.
+if [ "${OS_VER:-26}" = "seed" ]; then
+  echo "→ seed mode: ci/build-seed-26AO.sh"
+  exec bash "$KIT/build-seed-26AO.sh" "$@"
+fi
+
 if [ -f "$KIT/build-26S.sh" ]; then
   echo "→ handoff: ci/build-26S.sh"
   exec bash "$KIT/build-26S.sh" "$@"
