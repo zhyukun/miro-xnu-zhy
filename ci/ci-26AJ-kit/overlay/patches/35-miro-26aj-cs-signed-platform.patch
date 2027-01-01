@@ -1,0 +1,69 @@
+diff --git a/bsd/kern/kern_cs.c b/bsd/kern/kern_cs.c
+index 5eb9a21..1abca27 100644
+--- a/bsd/kern/kern_cs.c
++++ b/bsd/kern/kern_cs.c
+@@ -923,33 +923,15 @@ csvnode_get_teamid(struct vnode *vp, off_t offset)
+ int
+ csproc_get_platform_binary(struct proc *p)
+ {
+-	struct cs_blob *csblob;
+-
+-	/*
+-	 * MIRO 26AH: this native-only kernel has no AMFI/trust-cache bridge, so
+-	 * launchd PID 1 has no cs_blob and would look like a non-platform binary.
+-	 * Its startup sysctlbyname("kern.hostname", ... write ...) then returns
+-	 * EPERM in sysctl_hostname(), and launchd's fatal-errno helper calls
+-	 * __os_assert_log(1) -> __os_crash. launchd is a platform binary on iOS;
+-	 * preserve that property for PID 1 while code signing is absent.
+-	 */
+-	if (p != NULL && proc_getpid(p) == 1) {
+-		return 1;
+-	}
+-
+-	csblob = csproc_get_blob(p);
+-
+ 	/*
+-	 * MIRO 26AI: with no AMFI/trust-cache bridge every executable loaded from
+-	 * the Apple iOS rootfs lacks a validated cs_blob.  Treat blob-less
+-	 * processes as platform binaries too, so xpcproxy and launchd's service
+-	 * children keep the same platform property they have on real iOS; a
+-	 * process that does have a blob still reports its real flag.
++	 * MIRO 26AJ: this native-only kernel has no AMFI/trust-cache bridge, so
++	 * no Apple rootfs binary carries csb_platform_binary.  launchd's boot-task
++	 * path requires CS_PLATFORM_BINARY on fsck (and every later boot task),
++	 * and taskgated/AMFI never ran to set it.  Treat every process as a
++	 * platform binary until a real AMFI/trust-cache bridge exists.
+ 	 */
+-	if (csblob == NULL) {
+-		return 1;
+-	}
+-	return csblob->csb_platform_binary;
++	(void)p;
++	return 1;
+ }
+ 
+ int
+diff --git a/bsd/kern/mach_loader.c b/bsd/kern/mach_loader.c
+index 18cc33d..1922ba6 100644
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -3917,8 +3917,17 @@ out:
+ 			panic("success, but no blob!");
+ 		}
+ 
+-		result->csflags |= blob->csb_flags;
+-		result->platform_binary = blob->csb_platform_binary;
++		/*
++		 * MIRO 26AJ: no AMFI/trust-cache bridge is prelinked on this port, so
++		 * CS_SIGNED is never added by the MACF signature hook and every
++		 * blob's csb_platform_binary stays 0.  csproc_get_blob() requires
++		 * CS_SIGNED, so without it cs_identity_get() returns NULL and
++		 * launchd fails with "failed to get the code signing identity for a
++		 * boot-task (fsck, /sbin/fsck)".  Mark every successfully loaded
++		 * embedded signature as signed and platform.
++		 */
++		result->csflags |= blob->csb_flags | CS_SIGNED;
++		result->platform_binary = 1;
+ 		result->cs_end_offset = blob->csb_end_offset;
+ 	}
+ 	if (addr != 0) {
