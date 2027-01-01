@@ -72,7 +72,7 @@ main() {
   test -d "$OSM/private/var"
   echo "-- source ownership (numeric) --"
   ls -ldn "$OSM/private/var/db/diagnostics" "$OSM/private/var/mobile" "$OSM/private/var/tmp" || true
-  du -sh "$OSM/private/var"
+  sudo du -sh "$OSM/private/var" || true
 
   say "5/6 生成 8 GiB owner-preserving Data seed"
   rm -f "$ROOT/artifacts/miro-data.dbr"
@@ -108,5 +108,6 @@ PYREPORT
   echo "SEED-26AO-DONE"
 }
 
+mkdir -p "$ROOT"
 main "$@" 2>&1 | tee "$ROOT/build-seed.log"
 exit "${PIPESTATUS[0]}"
