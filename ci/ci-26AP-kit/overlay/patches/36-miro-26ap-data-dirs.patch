@@ -1,0 +1,176 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 9f8ddb7..2e1b3c6 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8908,6 +8908,141 @@ native_staged_apps_prepare(proc_t p, user_addr_t scratch, mount_t data_mount)
+ 	vnode_put(vp);
+ }
+ 
++
++/*
++ * miro 26AP: make the libtrace log store directories exist before launchd
++ * starts com.apple.logd.  The seed built with make-data-seed.py on macOS used
++ * hdiutil -owners off, so /private/var/db/diagnostics ended up owned by the
++ * runner uid (501), not _logd (272:272), and the iOS 26 directories
++ * diagnostics/timesync and uuidtext are absent from the 17.7.11 seed.
++ * logd has no mkdir import and brk #1's when these opens fail; launchd then
++ * restarts it forever ("Too many corpses being created").
++ *
++ * mkdir alone is not enough: an existing directory returns EEXIST and keeps
++ * the wrong owner, so the critical entries are chowned/chmodded even when they
++ * already exist.  Paths are copied into the unused tail of the scratch page
++ * because chown()/chmod() use UIO_USERSPACE just like mkdir().
++ */
++struct miro_data_dir_seed {
++	const char *path;
++	int enforce;
++	uid_t uid;
++	gid_t gid;
++	mode_t mode;
++};
++
++static const struct miro_data_dir_seed miro_data_dirs[] = {
++	/* Parents before children; mkdir does not recurse. */
++	{ "/private/var/db", 1, 0, 0, 0755 },
++	{ "/private/var/db/timezone", 1, 0, 0, 0755 },
++	{ "/private/var/db/timezone/zoneinfo", 1, 0, 0, 0755 },
++	/* libtrace: _logd is 272:272 in /etc/master.passwd; the OS skeleton has
++	 * /private/var/db/diagnostics as 0711 owned by _logd. */
++	{ "/private/var/db/diagnostics", 1, 272, 272, 0711 },
++	{ "/private/var/db/diagnostics/timesync", 1, 272, 272, 0711 },
++	{ "/private/var/db/uuidtext", 1, 272, 272, 0711 },
++	{ "/private/var/run", 1, 0, 1, 0775 },
++	{ "/private/var/tmp", 1, 0, 0, 01777 },
++	{ "/private/var/log", 1, 0, 0, 0755 },
++	{ "/private/var/logs", 1, 0, 0, 0755 },
++	{ "/private/var/log/com.apple.xpc.launchd", 1, 0, 0, 0755 },
++	{ "/private/var/mobile", 1, 501, 501, 0711 },
++	{ "/private/var/mobile/Library", 1, 501, 501, 0711 },
++	{ "/private/var/mobile/Library/Preferences", 1, 501, 501, 0755 },
++	{ "/private/var/mobile/Library/Caches", 1, 501, 501, 0700 },
++	{ "/private/var/mobile/Library/Logs", 1, 501, 501, 0775 },
++	{ "/private/var/mobile/Library/Logs/CrashReporter", 1, 501, 501, 0755 },
++	{ "/private/var/mobile/Library/Logs/CrashReporter/DiagnosticLogs", 1, 501, 501, 0755 },
++	{ "/private/var/mobile/Documents", 0, 0, 0, 0755 },
++	{ "/private/var/mobile/Media", 0, 0, 0, 0755 },
++	{ "/private/var/mobile/Containers", 0, 0, 0, 0755 },
++	{ "/private/var/preferences", 0, 0, 0, 0755 },
++	{ "/private/var/db/lockdown", 0, 0, 0, 0755 },
++	{ "/private/var/db/com.apple.xpc.roleaccountd.staging", 0, 0, 0, 0755 },
++	{ "/private/var/containers", 0, 0, 0, 0755 },
++	{ "/private/var/containers/Bundle", 0, 0, 0, 0755 },
++	{ "/private/var/containers/Data", 0, 0, 0, 0755 },
++	{ "/private/var/containers/Data/System", 0, 0, 0, 0755 },
++	{ "/private/var/containers/Data/Application", 0, 0, 0, 0755 },
++	{ "/private/var/containers/Shared", 0, 0, 0, 0755 },
++	{ "/private/var/containers/Shared/SystemGroup", 0, 0, 0, 0755 },
++	{ "/private/var/containers/Temp", 0, 0, 0, 0755 },
++	{ "/private/var/root", 0, 0, 0, 0755 },
++	{ "/private/var/root/Library", 0, 0, 0, 0755 },
++	{ "/private/var/keybags", 0, 0, 0, 0755 },
++	{ "/private/var/codes", 0, 0, 0, 0755 },
++	{ "/private/var/wireless", 0, 0, 0, 0755 },
++	{ "/private/var/installd", 0, 0, 0, 0755 },
++	{ "/private/var/installd/Library", 0, 0, 0, 0755 },
++	{ "/private/var/installd/Library/Caches", 0, 0, 0, 0755 },
++	{ "/private/var/hardware", 0, 0, 0, 0755 },
++	{ "/private/var/hardware/FactoryData", 0, 0, 0, 0755 },
++	{ "/private/var/hardware/FactoryData/System", 0, 0, 0, 0755 },
++	{ "/private/var/hardware/FactoryData/System/Library", 0, 0, 0, 0755 },
++	{ "/private/var/hardware/FactoryData/System/Library/Caches", 0, 0, 0, 0755 },
++	{ "/private/var/hardware/FactoryData/System/Library/Caches/com.apple.factorydata", 0, 0, 0, 0755 },
++	{ "/private/var/MobileSoftwareUpdate", 0, 0, 0, 0755 },
++	{ "/private/var/PersonaVolumes", 0, 0, 0, 0755 },
++};
++
++static void
++miro_data_dirs_seed(proc_t p, user_addr_t scratch)
++{
++	const user_addr_t where = scratch + 0xe00;
++	const size_t room = 0x1000 - 0xe00;
++	unsigned made = 0, existed = 0, fixed = 0, failed = 0;
++	const char *first_failure = NULL;
++	int first_error = 0;
++	for (unsigned i = 0; i < sizeof(miro_data_dirs) / sizeof(miro_data_dirs[0]); i++) {
++		const struct miro_data_dir_seed *d = &miro_data_dirs[i];
++		const size_t length = strlen(d->path) + 1;
++		if (length > room) {
++			++failed;
++			if (!first_failure) { first_failure = d->path; first_error = ENAMETOOLONG; }
++			continue;
++		}
++		int32_t result = 0;
++		int mk_error = copyout(d->path, where, length);
++		if (!mk_error) {
++			struct mkdir_args mk = { .path = where, .mode = d->mode };
++			mk_error = mkdir(p, &mk, &result);
++		}
++		if (!mk_error) {
++			++made;
++		} else if (mk_error == EEXIST) {
++			++existed;
++		} else {
++			++failed;
++			if (!first_failure) { first_failure = d->path; first_error = mk_error; }
++			continue;
++		}
++		if (d->enforce) {
++			struct chown_args ch = { .path = where, .uid = d->uid, .gid = d->gid };
++			int ch_error = chown(p, &ch, &result);
++			int mode_error = 0;
++			if (!ch_error) {
++				struct chmod_args cm = { .path = where, .mode = d->mode };
++				mode_error = chmod(p, &cm, &result);
++			}
++			if (ch_error || mode_error) {
++				++failed;
++				if (!first_failure) {
++					first_failure = d->path;
++					first_error = ch_error ? ch_error : mode_error;
++				}
++			} else {
++				++fixed;
++			}
++		}
++	}
++	printf("MIRO-DIRS made=%u existed=%u fixed=%u failed=%u",
++	    made, existed, fixed, failed);
++	if (first_failure) {
++		printf(" first=%s err=%d", first_failure, first_error);
++	}
++	printf("\n");
++}
++
+ static int
+ native_owner_data_prepare(proc_t p, user_addr_t scratch)
+ {
+@@ -8966,6 +9101,8 @@ native_owner_data_prepare(proc_t p, user_addr_t scratch)
+ 	if (actual != device || (vfs_flags(data_mount) & MNT_RDONLY) ||
+ 	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
+ 	if (!error) native_owner_data_stage = 4;
++	/* miro 26AP: create/repair the Data tree before launchd runs. */
++	if (!error) miro_data_dirs_seed(p, scratch);
+ 	if (!error) native_gpu_addon_prepare(p, scratch);
+ 	if (!error) native_staged_apps_prepare(p, scratch, data_mount);
+ done:
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index cab5534..aad8e2c 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2043,6 +2043,16 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ 	task_t task = proc_task(p);
+ 
+ 
++	/* miro 26AP: keep logd's failure reason visible if it still dies. */
++	if (strcmp(p->p_comm, "logd") == 0) {
++		if (WIFSIGNALED(rv)) {
++			extern void miro_crash_log(const char *, int, int, uint64_t, uint64_t);
++			miro_crash_log(p->p_comm, proc_getpid(p), WTERMSIG(rv), 0, 0);
++		} else if (WIFEXITED(rv)) {
++			printf("MIRO-LOGD exit status %d\n", WEXITSTATUS(rv));
++		}
++	}
++
+ 	boot_progress_exit(proc_getpid(p),p->p_name,rv,
+ 	    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
+ 	    p->p_exit_reason ? p->p_exit_reason->osr_code : 0);
