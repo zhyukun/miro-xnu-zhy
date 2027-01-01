@@ -317,6 +317,12 @@ APPLY_26AI="${KIT}/ci-26AI-kit/apply-26ai-overlay.py"
 test -f "$APPLY_26AI"
 python3 "$APPLY_26AI" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
 
+# ---------------------------------------------------------------- 3.92/6 26AJ overlay
+say "3.92/6 应用 26AJ overlay（嵌入式签名补 CS_SIGNED + platform_binary，修复 fsck boot-task identity ENOENT）"
+APPLY_26AJ="${KIT}/ci-26AJ-kit/apply-26aj-overlay.py"
+test -f "$APPLY_26AJ"
+python3 "$APPLY_26AJ" --board "$ROOT/unixnu-miro" --unixnu "$ROOT/unixnu"
+
 # ---------------------------------------------------------------- 3. 构建
 say "6/6 构建内核（${OS_VER}，-j${JOBS}）"
 cd "$ROOT/unixnu"
